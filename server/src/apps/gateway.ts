@@ -198,6 +198,8 @@ export class AppGateway {
 	private readonly clients = new Map<string, McpClient>();
 	private readonly refreshing = new Map<string, Promise<Tokens>>();
 	private readonly runs = new Map<string, Run>();
+	/** False when the local proxy could not start: agent runs then get no app tools. */
+	proxyUp = true;
 
 	constructor(private readonly o: GatewayOptions) {
 		this.now = o.now ?? Date.now;
@@ -894,7 +896,8 @@ export class AppGateway {
 		transcript: string;
 		timeoutMs: number;
 	}): RunHandle | null {
-		if (!this.enabled || !this.targetHasApps(p.targetId)) return null;
+		if (!this.enabled || !this.proxyUp || !this.targetHasApps(p.targetId))
+			return null;
 		const token = `sbr_${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")}`;
 		const hash = sha256(token);
 		const run: Run = {
