@@ -1,0 +1,48 @@
+# Copy to config/targets.yaml and edit. The router picks a target by its description, so describe
+# what each one is for. Targets are reloaded on restart (docker compose restart app).
+#
+# Common fields:
+#   id           lowercase name, also the router's tool name
+#   description  what the target is for (the router reads this)
+#   mode         conversation mode: new | single | recent (default) | daily
+#                recent = continue if the last note to this target was under 15 minutes ago
+#   approval     risky (default) | always | never: when a hand-off waits for your approval
+#   timeoutSeconds
+
+targets:
+  # Claude Code CLI target: runs `claude -p` with your own sign-in (see README, "Sign in the CLIs").
+  - id: claude_code
+    kind: claude_code
+    description: >-
+      Personal assistant with the user's own tools (shopping list, calendar, notes, reminders).
+      Use it for anything that needs the user's data or tools.
+    workdir: /workspace/claude
+    mode: recent
+    # dontAsk: anything not allow-listed here is denied. List the MCP tools it may use.
+    allowedTools:
+      - mcp__grocery__add_item
+      - mcp__grocery__list_items
+    # Optional: only these MCP servers (otherwise the CLI's own `claude mcp add` config is used).
+    # mcpConfig: /config/mcp.json
+    # Off by default; each one widens what a voice note can make the agent do.
+    allowBash: false
+    allowWrites: false # true: Edit/Write inside workdir only
+    allowWeb: false # true: WebFetch/WebSearch (web pages can carry prompt injection)
+    maxTurns: 10
+
+  # Codex CLI target: runs `codex exec` with your own ChatGPT sign-in.
+  - id: codex
+    kind: codex
+    description: Coding questions and small code tasks in the sandbox workspace.
+    workdir: /workspace/codex
+    sandbox: read-only # or workspace-write; danger-full-access is not accepted
+    mode: recent
+
+  # Webhook target: POSTs signed JSON (see README, "Webhooks"). The secret lives in
+  # .env.production under the name given in secretEnv.
+  - id: home
+    kind: webhook
+    description: Home automation (lights, heating, music) through Home Assistant.
+    url: https://homeassistant.example.com/api/webhook/springbud
+    secretEnv: WEBHOOK_SECRET_HOME
+    mode: new

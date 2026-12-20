@@ -1,0 +1,32 @@
+services:
+  app:
+    # scripts/deploy.sh pulls the CI-built ghcr.io/<owner>/springbud:sha-<commit> image and tags it
+    # springbud:latest; `build` is a fallback for self-hosters without the registry image.
+    build: ./server
+    image: springbud:latest
+    pull_policy: never
+    container_name: springbud
+    restart: unless-stopped
+    init: true
+    env_file: .env.production
+    environment:
+      # Host networking, bound to loopback: only local processes (e.g. a Cloudflare tunnel or a
+      # reverse proxy) reach it. Peers then connect from 127.0.0.1, the only peer whose
+      # CF-Connecting-IP header the server trusts for rate limiting.
+      HOST: 127.0.0.1
+      PORT: "3310"
+    network_mode: host
+    volumes:
+      - ./data:/data # database and audio
+      - ./agent-home:/agent-home # the CLIs' own sign-in and sessions (yours, never read by the server)
+      - ./workspace:/workspace # working directories of the CLI targets
+      - ./config:/config:ro # targets.yaml (and an optional MCP config)
+    cpus: "1.5"
+    mem_limit: 1280m
+    memswap_limit: 1280m
+    pids_limit: 256
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

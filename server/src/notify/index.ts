@@ -1,0 +1,102 @@
+import type { Env } from "../config.ts";
+import { log } from "../log.ts";
+import type { NoteView } from "../notes/store.ts";
+
+/** A push channel for finished notes. ntfy works today; APNs comes with the native apps. */
+export interface PushProvider {
+	readonly name: string;
+	send(note: NoteView): Promise<void>;
+}
+
+function title(note: NoteView): string {
+	switch (note.status) {
+		case "done":
+			return note.target ? `Done · ${note.target}` : "Done";
+		case "needs_approval":
+			return "Approve?";
+		case "failed":
+			return "Failed";
+		default:
+			return "Springbud";
+	}
+}
+
+function message(note: NoteView): string {
+	if (note.status === "needs_approval") {
+		return `${note.target ?? "?"}: ${note.instruction ?? ""}`.slice(0, 300);
+	}
+	if (note.status === "failed")
+		return (note.error ?? "Something went wrong").slice(0, 300);
+	return (note.summary ?? note.result ?? "").slice(0, 300) || "Done";
+}
+
+export class NtfyProvider implements PushProvider {
+	readonly name = "ntfy";
+	constructor(
+		private readonly env: Env,
+		private readonly doFetch: typeof fetch = fetch,
+	) {}
+
+	async send(note: NoteView): Promise<void> {
+		const headers: Record<string, string> = {
+			Title: title(note),
+			Tags:
+				note.status === "failed"
+					? "warning"
+					: note.status === "needs_approval"
+						? "question"
+						: "white_check_mark",
+			Click: `${this.env.PUBLIC_URL}/#note=${note.id}`,
+			Priority: note.status === "needs_approval" ? "high" : "default",
+		};
+		if (this.env.NTFY_TOKEN)
+			headers.Authorization = `Bearer ${this.env.NTFY_TOKEN}`;
+		const body = this.env.NTFY_INCLUDE_RESULT
+			? message(note)
+			: "Open Springbud to see the result.";
+		const res = await this.doFetch(this.env.NTFY_URL, {
+			method: "POST",
+			headers,
+			body,
+			signal: AbortSignal.timeout(10_000),
+		});
+		if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+	}
+}
+
+/**
+ * Apple Push Notification service, for the native apps (needs an Apple Developer account and a
+ * .p8 key). Not implemented in this phase: it only defines where it plugs in.
+ */
+export class ApnsProvider implements PushProvider {
+	readonly name = "apns";
+	async send(_note: NoteView): Promise<void> {
+		throw new Error("APNs is not implemented yet");
+	}
+}
+
+export class Notifier {
+	constructor(private readonly providers: PushProvider[]) {}
+
+	static fromEnv(env: Env): Notifier {
+		const providers: PushProvider[] = [];
+		if (env.NTFY_URL) providers.push(new NtfyProvider(env));
+		return new Notifier(providers);
+	}
+
+	/** Pushes final and approval states. Failures are logged, never thrown. */
+	async notify(note: NoteView): Promise<void> {
+		if (!["done", "needs_approval", "failed"].includes(note.status)) return;
+		await Promise.all(
+			this.providers.map((p) =>
+				p.send(note).catch((err) =>
+					log.warn("push failed", {
+						provider: p.name,
+						note: note.id,
+						error: (err as Error).message,
+					}),
+				),
+			),
+		);
+	}
+}

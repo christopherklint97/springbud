@@ -1,0 +1,221 @@
+import type { Database } from "bun:sqlite";
+import { type NoteStatus, sourcesOf } from "./states.ts";
+
+export type NoteRow = {
+	id: string;
+	device_id: string;
+	idempotency_key: string;
+	status: NoteStatus;
+	created_at: number;
+	updated_at: number;
+	audio_path: string | null;
+	audio_mime: string | null;
+	audio_bytes: number | null;
+	client_transcript: string | null;
+	language: string | null;
+	requested_target: string | null;
+	transcript: string | null;
+	target_id: string | null;
+	instruction: string | null;
+	risk: string | null;
+	approval_reason: string | null;
+	conversation_key: string | null;
+	session_ref: string | null;
+	result: string | null;
+	summary: string | null;
+	error: string | null;
+	finished_at: number | null;
+};
+
+/** What the API returns: no file paths, no internal session references. */
+export type NoteView = {
+	id: string;
+	status: NoteStatus;
+	createdAt: string;
+	updatedAt: string;
+	finishedAt: string | null;
+	language: string | null;
+	transcript: string | null;
+	target: string | null;
+	instruction: string | null;
+	risk: string | null;
+	approvalReason: string | null;
+	summary: string | null;
+	result: string | null;
+	error: string | null;
+	hasAudio: boolean;
+};
+
+export function toView(n: NoteRow): NoteView {
+	return {
+		id: n.id,
+		status: n.status,
+		createdAt: new Date(n.created_at).toISOString(),
+		updatedAt: new Date(n.updated_at).toISOString(),
+		finishedAt: n.finished_at ? new Date(n.finished_at).toISOString() : null,
+		language: n.language,
+		transcript: n.transcript ?? n.client_transcript,
+		target: n.target_id,
+		instruction: n.instruction,
+		risk: n.risk,
+		approvalReason: n.approval_reason,
+		summary: n.summary,
+		result: n.result,
+		error: n.error,
+		hasAudio: n.audio_path !== null,
+	};
+}
+
+export type NewNote = {
+	deviceId: string;
+	idempotencyKey: string;
+	audioPath: string | null;
+	audioMime: string | null;
+	audioBytes: number | null;
+	clientTranscript: string | null;
+	language: string | null;
+	requestedTarget: string | null;
+};
+
+/** Time-ordered id (UUIDv7), so ids sort by creation. */
+export function newNoteId(): string {
+	return Bun.randomUUIDv7();
+}
+
+/**
+ * Inserts a note, or returns the existing one when this device already sent the same
+ * idempotency key (a retried upload). `created` tells which.
+ */
+export function insertNote(
+	db: Database,
+	n: NewNote,
+	now = Date.now(),
+): { note: NoteRow; created: boolean } {
+	return db.transaction(() => {
+		const existing = getByIdempotencyKey(db, n.deviceId, n.idempotencyKey);
+		if (existing) return { note: existing, created: false };
+		const id = newNoteId();
+		db.query(
+			`INSERT INTO notes (id, device_id, idempotency_key, status, created_at, updated_at,
+				audio_path, audio_mime, audio_bytes, client_transcript, language, requested_target)
+			VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+		).run(
+			id,
+			n.deviceId,
+			n.idempotencyKey,
+			now,
+			now,
+			n.audioPath,
+			n.audioMime,
+			n.audioBytes,
+			n.clientTranscript,
+			n.language,
+			n.requestedTarget,
+		);
+		return { note: getNote(db, id) as NoteRow, created: true };
+	})();
+}
+
+export function getByIdempotencyKey(
+	db: Database,
+	deviceId: string,
+	key: string,
+): NoteRow | null {
+	return db
+		.query("SELECT * FROM notes WHERE device_id = ? AND idempotency_key = ?")
+		.get(deviceId, key) as NoteRow | null;
+}
+
+export function getNote(db: Database, id: string): NoteRow | null {
+	return db.query("SELECT * FROM notes WHERE id = ?").get(id) as NoteRow | null;
+}
+
+/** Notes changed after `since` (ms), newest first. */
+export function listNotes(
+	db: Database,
+	since: number,
+	limit: number,
+): NoteRow[] {
+	return db
+		.query(
+			"SELECT * FROM notes WHERE updated_at > ? ORDER BY created_at DESC LIMIT ?",
+		)
+		.all(since, limit) as NoteRow[];
+}
+
+type Patch = Partial<
+	Pick<
+		NoteRow,
+		| "transcript"
+		| "language"
+		| "target_id"
+		| "instruction"
+		| "risk"
+		| "approval_reason"
+		| "conversation_key"
+		| "session_ref"
+		| "result"
+		| "summary"
+		| "error"
+		| "finished_at"
+		| "audio_path"
+	>
+>;
+
+export class TransitionError extends Error {
+	constructor(
+		readonly id: string,
+		readonly to: NoteStatus,
+		readonly actual: NoteStatus | null,
+	) {
+		super(`note ${id}: cannot move ${actual ?? "(missing)"} → ${to}`);
+	}
+}
+
+/**
+ * Moves a note to `to` atomically, only from a state that allows it (compare-and-set), and
+ * applies `patch` in the same statement. Throws TransitionError otherwise, so two workers or a
+ * double "approve" can never both win.
+ */
+export function transition(
+	db: Database,
+	id: string,
+	to: NoteStatus,
+	patch: Patch = {},
+	now = Date.now(),
+): NoteRow {
+	const from = sourcesOf(to);
+	const cols = Object.keys(patch) as (keyof Patch)[];
+	const sets = ["status = ?", "updated_at = ?", ...cols.map((c) => `${c} = ?`)];
+	const values = [to, now, ...cols.map((c) => patch[c] ?? null)];
+	const res = db
+		.query(
+			`UPDATE notes SET ${sets.join(", ")} WHERE id = ? AND status IN (${from.map(() => "?").join(", ")})`,
+		)
+		.run(...(values as (string | number | null)[]), id, ...from);
+	if (res.changes !== 1) {
+		const actual = getNote(db, id)?.status ?? null;
+		throw new TransitionError(id, to, actual);
+	}
+	return getNote(db, id) as NoteRow;
+}
+
+/** Updates fields without changing status (e.g. clearing audio_path). */
+export function patchNote(db: Database, id: string, patch: Patch): void {
+	const cols = Object.keys(patch) as (keyof Patch)[];
+	if (cols.length === 0) return;
+	db.query(
+		`UPDATE notes SET ${cols.map((c) => `${c} = ?`).join(", ")} WHERE id = ?`,
+	).run(
+		...(cols.map((c) => patch[c] ?? null) as (string | number | null)[]),
+		id,
+	);
+}
+
+export function notesInStatus(db: Database, statuses: NoteStatus[]): NoteRow[] {
+	return db
+		.query(
+			`SELECT * FROM notes WHERE status IN (${statuses.map(() => "?").join(", ")}) ORDER BY created_at`,
+		)
+		.all(...statuses) as NoteRow[];
+}

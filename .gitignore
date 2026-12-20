@@ -1,0 +1,14 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+/data/
+/agent-home/
+/workspace/
+/config/*
+!/config/targets.example.yaml
+!/config/mcp.example.json
+*.db
+*.db-*
+.DS_Store

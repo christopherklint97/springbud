@@ -1,0 +1,27 @@
+{
+	"name": "springbud-server",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"license": "AGPL-3.0-only",
+	"scripts": {
+		"dev": "bun scripts/build-web.ts && bun --watch src/main.ts",
+		"start": "bun src/main.ts",
+		"build:web": "bun scripts/build-web.ts",
+		"typecheck": "tsc --noEmit",
+		"test": "bun test",
+		"check": "biome check",
+		"format": "biome format --write",
+		"ci": "bun run check && bun run typecheck && bun run test"
+	},
+	"packageManager": "bun@1.4.5",
+	"dependencies": {
+		"uqr": "^0.1.3",
+		"zod": "^4.6.7"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^2.6.11",
+		"bun-types": "~1.4.4",
+		"typescript": "^7.1.2"
+	}
+}

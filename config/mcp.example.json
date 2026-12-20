@@ -1,0 +1,8 @@
+{
+	"mcpServers": {
+		"grocery": {
+			"type": "http",
+			"url": "https://grocery.example.com/mcp"
+		}
+	}
+}

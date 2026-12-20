@@ -1,0 +1,643 @@
+import { type Lang, STRINGS, type Strings } from "./i18n.ts";
+import {
+	type Recording,
+	recorderSupported,
+	VoiceRecorder,
+} from "./recorder.ts";
+
+type Note = {
+	id: string;
+	status: string;
+	createdAt: string;
+	updatedAt: string;
+	transcript: string | null;
+	target: string | null;
+	instruction: string | null;
+	risk: string | null;
+	approvalReason: string | null;
+	summary: string | null;
+	result: string | null;
+	error: string | null;
+};
+type Target = { id: string; kind: string; description: string; mode: string };
+
+const TOKEN_KEY = "springbud.token";
+const LANG_KEY = "springbud.lang";
+const NOTE_LANG_KEY = "springbud.noteLang";
+const TARGET_KEY = "springbud.target";
+
+const state = {
+	token: localStorage.getItem(TOKEN_KEY),
+	lang: (localStorage.getItem(LANG_KEY) ??
+		(navigator.language.toLowerCase().startsWith("sv") ? "sv" : "en")) as Lang,
+	notes: new Map<string, Note>(),
+	targets: [] as Target[],
+	currentId: null as string | null,
+	lastSync: 0,
+	connected: false,
+};
+let t: Strings = STRINGS[state.lang];
+const recorder = new VoiceRecorder();
+
+// --- tiny DOM helpers (textContent only: server data never becomes HTML) ---------------------
+function h<K extends keyof HTMLElementTagNameMap>(
+	tag: K,
+	props: Record<string, string | boolean | ((e: Event) => void)> = {},
+	...children: (Node | string | null | false)[]
+): HTMLElementTagNameMap[K] {
+	const el = document.createElement(tag);
+	for (const [k, v] of Object.entries(props)) {
+		if (typeof v === "function")
+			el.addEventListener(k.slice(2).toLowerCase(), v);
+		else if (typeof v === "boolean") {
+			if (v) el.setAttribute(k, "");
+		} else el.setAttribute(k, v);
+	}
+	for (const c of children) if (c !== null && c !== false) el.append(c);
+	return el;
+}
+const $ = (sel: string) => document.querySelector(sel) as HTMLElement;
+
+// --- API ----------------------------------------------------------------------------------
+async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+	const headers = new Headers(init.headers);
+	if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+	const res = await fetch(path, { ...init, headers });
+	if (res.status === 401) {
+		forgetToken();
+		throw new Error("unauthorized");
+	}
+	const body = await res.json().catch(() => ({}));
+	if (!res.ok)
+		throw Object.assign(new Error(body.message ?? `HTTP ${res.status}`), {
+			status: res.status,
+		});
+	return body as T;
+}
+
+function forgetToken(): void {
+	localStorage.removeItem(TOKEN_KEY);
+	state.token = null;
+	render();
+}
+
+// --- live updates: SSE over fetch (EventSource cannot send the Authorization header) --------
+let streamAbort: AbortController | null = null;
+async function connect(): Promise<void> {
+	streamAbort?.abort();
+	if (!state.token) return;
+	const abort = new AbortController();
+	streamAbort = abort;
+	let delay = 1000;
+	while (!abort.signal.aborted && state.token) {
+		try {
+			const res = await fetch("/v1/events", {
+				headers: { Authorization: `Bearer ${state.token}` },
+				signal: abort.signal,
+			});
+			if (res.status === 401) return forgetToken();
+			if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+			setConnected(true);
+			delay = 1000;
+			await sync();
+			const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+			let buf = "";
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				buf += value;
+				let idx = buf.indexOf("\n\n");
+				while (idx >= 0) {
+					handleEvent(buf.slice(0, idx));
+					buf = buf.slice(idx + 2);
+					idx = buf.indexOf("\n\n");
+				}
+			}
+		} catch {
+			if (abort.signal.aborted) return;
+		}
+		setConnected(false);
+		await new Promise((r) => setTimeout(r, delay));
+		delay = Math.min(delay * 2, 30_000);
+	}
+}
+
+function handleEvent(block: string): void {
+	let event = "message";
+	let data = "";
+	for (const line of block.split("\n")) {
+		if (line.startsWith("event:")) event = line.slice(6).trim();
+		else if (line.startsWith("data:")) data += line.slice(5).trim();
+	}
+	if (event === "note" && data) {
+		try {
+			upsert(JSON.parse(data) as Note);
+		} catch {}
+	}
+}
+
+function setConnected(on: boolean): void {
+	state.connected = on;
+	$("#offline")?.toggleAttribute("hidden", on);
+}
+
+async function sync(): Promise<void> {
+	const res = await api<{ notes: Note[]; now: string }>(
+		`/v1/notes?since=${state.lastSync}&limit=50`,
+	);
+	for (const n of res.notes.reverse()) upsert(n, false);
+	state.lastSync = Date.parse(res.now) - 5000;
+	renderHistory();
+	renderCurrent();
+}
+
+function upsert(note: Note, draw = true): void {
+	state.notes.set(note.id, note);
+	if (draw) {
+		renderHistory();
+		renderCurrent();
+	}
+}
+
+// --- recording ----------------------------------------------------------------------------
+async function onRecordTap(): Promise<void> {
+	if (recorder.recording) {
+		recorder.stop();
+		return;
+	}
+	if (!recorderSupported()) return flash(t.noRecorder);
+	let rec: Recording;
+	try {
+		setRecording(true);
+		rec = await recorder.start({
+			onLevel: (l) => $("#level").style.setProperty("--level", String(l)),
+		});
+	} catch {
+		setRecording(false);
+		return flash(t.micDenied);
+	} finally {
+		$("#level")?.style.setProperty("--level", "0");
+	}
+	setRecording(false);
+	if (!rec.heardSpeech || rec.blob.size < 1000) return flash(t.noSpeech);
+	await upload(rec);
+}
+
+async function upload(rec: Recording): Promise<void> {
+	const key = crypto.randomUUID();
+	const ext = rec.mime.includes("mp4")
+		? "m4a"
+		: rec.mime.includes("ogg")
+			? "ogg"
+			: "webm";
+	flash(t.sending);
+	for (let attempt = 1; attempt <= 4; attempt++) {
+		const form = new FormData();
+		form.append("audio", rec.blob, `note.${ext}`);
+		form.append("durationMs", String(rec.durationMs));
+		const noteLang = localStorage.getItem(NOTE_LANG_KEY);
+		if (noteLang) form.append("language", noteLang);
+		const target = localStorage.getItem(TARGET_KEY);
+		if (target) form.append("target", target);
+		try {
+			const note = await api<Note>("/v1/notes", {
+				method: "POST",
+				body: form,
+				headers: { "Idempotency-Key": key },
+			});
+			state.currentId = note.id;
+			upsert(note);
+			flash(t.sent);
+			navigator.vibrate?.(30);
+			return;
+		} catch (err) {
+			const status = (err as { status?: number }).status;
+			if (status && status < 500 && status !== 429)
+				return flash((err as Error).message);
+			flash(t.uploadFailed);
+			await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+		}
+	}
+	flash(t.uploadGaveUp);
+}
+
+function setRecording(on: boolean): void {
+	const btn = $("#record");
+	btn.setAttribute("aria-pressed", String(on));
+	btn.classList.toggle("on", on);
+	$("#record-label").textContent = on ? t.recording : t.record;
+}
+
+let flashTimer = 0;
+function flash(text: string): void {
+	const el = $("#flash");
+	el.textContent = text;
+	clearTimeout(flashTimer);
+	flashTimer = window.setTimeout(() => {
+		el.textContent = "";
+	}, 4000);
+}
+
+async function act(
+	id: string,
+	action: "approve" | "reject" | "retry",
+): Promise<void> {
+	try {
+		upsert(await api<Note>(`/v1/notes/${id}/${action}`, { method: "POST" }));
+	} catch (err) {
+		flash((err as Error).message);
+	}
+}
+
+// --- rendering ----------------------------------------------------------------------------
+function statusChip(n: Note): HTMLElement {
+	return h(
+		"span",
+		{ class: `chip s-${n.status}` },
+		t.status[n.status] ?? n.status,
+	);
+}
+
+function noteDetail(n: Note): HTMLElement {
+	const rows: [string, string | null][] = [
+		[t.transcript, n.transcript],
+		[t.handledBy, n.target === "router" ? t.router : n.target],
+		[t.instruction, n.status === "needs_approval" ? n.instruction : null],
+		[t.result, n.result],
+		[t.error, n.error],
+	];
+	const dl = h("dl");
+	for (const [k, v] of rows) if (v) dl.append(h("dt", {}, k), h("dd", {}, v));
+	const box = h("div", { class: "detail" }, dl);
+	if (n.status === "needs_approval") {
+		box.append(
+			h("p", { class: "warn" }, n.approvalReason ?? t.needsApprovalHelp),
+			h(
+				"div",
+				{ class: "actions" },
+				h(
+					"button",
+					{
+						class: "primary",
+						type: "button",
+						onclick: () => act(n.id, "approve"),
+					},
+					t.approve,
+				),
+				h(
+					"button",
+					{ type: "button", onclick: () => act(n.id, "reject") },
+					t.reject,
+				),
+			),
+		);
+	}
+	if (n.status === "failed") {
+		box.append(
+			h(
+				"div",
+				{ class: "actions" },
+				h(
+					"button",
+					{ type: "button", onclick: () => act(n.id, "retry") },
+					t.retry,
+				),
+			),
+		);
+	}
+	return box;
+}
+
+function renderCurrent(): void {
+	const el = $("#current");
+	if (!el) return;
+	const n = state.currentId ? state.notes.get(state.currentId) : null;
+	el.replaceChildren();
+	if (!n) return;
+	el.append(
+		h(
+			"div",
+			{ class: "current-head" },
+			statusChip(n),
+			h("span", { class: "summary" }, n.summary ?? ""),
+		),
+		noteDetail(n),
+	);
+}
+
+function renderHistory(): void {
+	const list = $("#history-list");
+	if (!list) return;
+	const notes = [...state.notes.values()].sort((a, b) =>
+		b.createdAt.localeCompare(a.createdAt),
+	);
+	list.replaceChildren();
+	if (!notes.length) list.append(h("li", { class: "muted" }, t.empty));
+	const fmt = new Intl.DateTimeFormat(state.lang === "sv" ? "sv-SE" : "en-GB", {
+		dateStyle: "short",
+		timeStyle: "short",
+	});
+	for (const n of notes) {
+		const summary = h(
+			"summary",
+			{},
+			statusChip(n),
+			h("span", { class: "time" }, fmt.format(new Date(n.createdAt))),
+			h("span", { class: "text" }, n.summary ?? n.transcript ?? "…"),
+		);
+		list.append(
+			h(
+				"li",
+				{},
+				h(
+					"details",
+					{ open: n.status === "needs_approval" },
+					summary,
+					noteDetail(n),
+				),
+			),
+		);
+	}
+}
+
+function modeLabel(mode: string): string {
+	return (
+		{
+			new: t.modeNew,
+			single: t.modeSingle,
+			recent: t.modeRecent,
+			daily: t.modeDaily,
+		}[mode] ?? mode
+	);
+}
+
+function renderSettings(): void {
+	const box = $("#targets");
+	if (!box) return;
+	box.replaceChildren();
+	for (const target of state.targets) {
+		const select = h("select", {
+			id: `mode-${target.id}`,
+			onchange: async (e) => {
+				const mode = (e.target as HTMLSelectElement).value;
+				try {
+					await api(`/v1/targets/${target.id}/mode`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ mode }),
+					});
+					target.mode = mode;
+				} catch (err) {
+					flash((err as Error).message);
+				}
+			},
+		});
+		for (const m of ["recent", "new", "single", "daily"]) {
+			select.append(
+				h("option", { value: m, selected: m === target.mode }, modeLabel(m)),
+			);
+		}
+		box.append(
+			h(
+				"div",
+				{ class: "target" },
+				h("strong", {}, target.id),
+				h("p", { class: "muted" }, target.description),
+				h("label", { for: `mode-${target.id}` }, t.conversation),
+				select,
+				h(
+					"button",
+					{
+						type: "button",
+						onclick: async () => {
+							await api(`/v1/targets/${target.id}/reset`, { method: "POST" });
+							flash(t.freshDone);
+						},
+					},
+					t.startFresh,
+				),
+			),
+		);
+	}
+	const targetSelect = $("#target-select") as HTMLSelectElement;
+	targetSelect.replaceChildren(h("option", { value: "" }, t.auto));
+	const chosen = localStorage.getItem(TARGET_KEY) ?? "";
+	for (const target of state.targets) {
+		targetSelect.append(
+			h(
+				"option",
+				{ value: target.id, selected: target.id === chosen },
+				target.id,
+			),
+		);
+	}
+}
+
+function pairView(): HTMLElement {
+	const fromLink =
+		new URLSearchParams(location.hash.slice(1)).get("code") ?? "";
+	const code = h("input", {
+		id: "code",
+		name: "code",
+		autocomplete: "one-time-code",
+		autocapitalize: "characters",
+		inputmode: "text",
+		required: true,
+		value: fromLink,
+		placeholder: "XXXX-XXXX",
+	});
+	const name = h("input", {
+		id: "name",
+		name: "name",
+		value: guessDeviceName(),
+		maxlength: "64",
+	});
+	const err = h("p", { class: "error", role: "alert" });
+	const form = h(
+		"form",
+		{
+			class: "card",
+			onsubmit: async (e) => {
+				e.preventDefault();
+				err.textContent = t.pairing;
+				try {
+					const res = await api<{ token: string }>("/v1/pair", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ code: code.value, name: name.value }),
+					});
+					localStorage.setItem(TOKEN_KEY, res.token);
+					state.token = res.token;
+					history.replaceState(null, "", "/");
+					void start();
+				} catch (e2) {
+					err.textContent =
+						(e2 as { status?: number }).status === 429
+							? (e2 as Error).message
+							: t.pairFailed;
+				}
+			},
+		},
+		h("h2", {}, t.pairTitle),
+		h("p", { class: "muted" }, t.pairHelp),
+		h("label", { for: "code" }, t.pairCode),
+		code,
+		h("label", { for: "name" }, t.deviceName),
+		name,
+		h("button", { class: "primary", type: "submit" }, t.pairButton),
+		err,
+	);
+	return form;
+}
+
+function guessDeviceName(): string {
+	const ua = navigator.userAgent;
+	if (/iPhone/.test(ua)) return "iPhone (web)";
+	if (/iPad/.test(ua)) return "iPad (web)";
+	if (/Android/.test(ua)) return "Android (web)";
+	return "Browser";
+}
+
+function mainView(): HTMLElement {
+	const noteLang = h(
+		"select",
+		{
+			id: "note-lang",
+			onchange: (e) => {
+				const v = (e.target as HTMLSelectElement).value;
+				if (v) localStorage.setItem(NOTE_LANG_KEY, v);
+				else localStorage.removeItem(NOTE_LANG_KEY);
+			},
+		},
+		h("option", { value: "" }, t.langAuto),
+		h(
+			"option",
+			{ value: "sv", selected: localStorage.getItem(NOTE_LANG_KEY) === "sv" },
+			"Svenska",
+		),
+		h(
+			"option",
+			{ value: "en", selected: localStorage.getItem(NOTE_LANG_KEY) === "en" },
+			"English",
+		),
+	);
+	return h(
+		"div",
+		{},
+		h(
+			"p",
+			{ id: "offline", class: "muted", hidden: state.connected },
+			t.offline,
+		),
+		h(
+			"section",
+			{ class: "recorder" },
+			h(
+				"button",
+				{
+					id: "record",
+					type: "button",
+					"aria-pressed": "false",
+					"aria-describedby": "flash",
+					onclick: () => onRecordTap(),
+				},
+				h("span", { id: "level", "aria-hidden": "true" }),
+				h("span", { id: "record-label" }, t.record),
+			),
+			h("p", { id: "flash", role: "status", "aria-live": "polite" }),
+			h(
+				"div",
+				{ class: "row" },
+				h(
+					"label",
+					{},
+					t.target,
+					h("select", {
+						id: "target-select",
+						onchange: (e) => {
+							const v = (e.target as HTMLSelectElement).value;
+							if (v) localStorage.setItem(TARGET_KEY, v);
+							else localStorage.removeItem(TARGET_KEY);
+						},
+					}),
+				),
+				h("label", {}, t.noteLanguage, noteLang),
+			),
+		),
+		h("section", { id: "current", class: "card", "aria-live": "polite" }),
+		h(
+			"section",
+			{},
+			h("h2", {}, t.history),
+			h("ul", { id: "history-list", class: "history" }),
+		),
+		h(
+			"details",
+			{ class: "settings" },
+			h("summary", {}, t.settings),
+			h("div", { id: "targets" }),
+			h(
+				"button",
+				{
+					type: "button",
+					class: "danger",
+					onclick: async () => {
+						if (!confirm(t.unpairConfirm)) return;
+						try {
+							const me = await api<{ device: { id: string } }>("/v1/me");
+							await api(`/v1/devices/${me.device.id}`, { method: "DELETE" });
+						} catch {}
+						forgetToken();
+					},
+				},
+				t.unpair,
+			),
+		),
+	);
+}
+
+function render(): void {
+	t = STRINGS[state.lang];
+	document.documentElement.lang = state.lang;
+	$("#tagline").textContent = t.tagline;
+	const langBtn = $("#lang");
+	langBtn.textContent = state.lang === "sv" ? "English" : "Svenska";
+	langBtn.setAttribute("aria-label", t.uiLanguage);
+	const main = $("#main");
+	if (!state.token) {
+		streamAbort?.abort();
+		main.replaceChildren(pairView());
+		return;
+	}
+	main.replaceChildren(mainView());
+	renderSettings();
+	renderHistory();
+	renderCurrent();
+}
+
+async function boot(): Promise<void> {
+	$("#lang").addEventListener("click", () => {
+		state.lang = state.lang === "sv" ? "en" : "sv";
+		localStorage.setItem(LANG_KEY, state.lang);
+		render();
+	});
+	if (location.hash.includes("code=") && state.token) {
+		// A pairing link opened on an already paired browser: keep the current pairing.
+		history.replaceState(null, "", "/");
+	}
+	const focusNote = new URLSearchParams(location.hash.slice(1)).get("note");
+	if (focusNote) state.currentId = focusNote;
+	await start();
+}
+
+async function start(): Promise<void> {
+	render();
+	if (!state.token) return;
+	try {
+		state.targets = (await api<{ targets: Target[] }>("/v1/targets")).targets;
+		renderSettings();
+	} catch {}
+	void connect();
+}
+
+void boot();

@@ -1,0 +1,249 @@
+# Springbud
+
+Talk to your own agents. Springbud is a small self-hosted server that takes a short voice note from
+your phone, watch or browser, turns it into text, and lets a router model decide what to do with
+it: answer a quick question itself, or hand the request to one of your agents (a coding agent CLI
+signed in with your own subscription, or any service that accepts a signed webhook). The result
+comes back to the device as a one-line summary plus the full answer.
+
+- **Self-hosted, single user.** One server, your devices, no accounts. Devices pair with a
+  one-time code.
+- **Bring your own agents.** Targets are configured in a YAML file: the Claude Code CLI, the Codex
+  CLI, and signed webhooks (Home Assistant, n8n, your own scripts).
+- **Safe by default.** Requests that would message other people, spend money or delete things wait
+  for your approval. Agent CLIs run with dangerous tools off and never auto-approve.
+- **Private by default.** Audio is deleted once a note is handled; the server never touches the
+  agent CLIs' credentials.
+
+Status: phase 0, the server and a web recorder. Native Apple apps (iPhone, Apple Watch) are
+planned in [`apple/`](apple/).
+
+## How it works
+
+```
+phone / watch / browser
+   │  POST /v1/notes (audio ≤ 2 min, or a transcript)        ← 202 at once
+   ▼
+Springbud server (Bun + SQLite)
+   1. transcribe     OpenRouter audio model (skipped if the device sent a transcript)
+   2. route          OpenRouter tool-calling model; each target is a tool
+                     ├─ reply itself (time, simple facts, small talk)
+                     ├─ risky? → needs_approval → you approve or reject
+                     └─ hand off ↓
+   3. run the target, one at a time, with a timeout
+        claude_code   `claude -p` (unmodified CLI, your own sign-in)
+        codex         `codex exec` (unmodified CLI, your own sign-in, sandboxed)
+        webhook       HTTPS POST, HMAC-signed
+   4. summarise → done; live updates over SSE, optional ntfy push
+```
+
+A note moves through `queued → transcribing → routing → working → done`. It can also end in
+`needs_approval`, `rejected` or `failed` (a failed note can be retried).
+
+### Conversation modes
+
+Each target keeps a conversation per mode, so follow-up notes have context:
+
+| Mode     | Behaviour                                                                     |
+| -------- | ----------------------------------------------------------------------------- |
+| `new`    | every note starts a fresh conversation                                        |
+| `single` | one long-running conversation                                                 |
+| `recent` | continue if the last note to this target was under 15 minutes ago (default)   |
+| `daily`  | one conversation per calendar day                                             |
+
+The mode is set per target in the config and can be changed from the web recorder. For the CLI
+targets the conversation is the CLI's own session (`--session-id` / `--resume` for the Claude Code
+CLI, `codex exec resume <thread>` for Codex). The CLIs prune old sessions (the Claude Code CLI after
+30 days by default, `cleanupPeriodDays` in its settings); a pruned session simply starts over.
+
+## The agent CLIs and your credentials
+
+Springbud ships the official, **unmodified** Claude Code CLI and Codex CLI binaries in its image
+(pinned versions, checksums verified at build time) and runs them as separate processes. You sign
+in to each CLI yourself, inside the container, with your own subscription. Their credentials stay
+in the CLIs' own files in the `agent-home` volume.
+
+**The Springbud server never reads, copies, logs or proxies those credentials.** It only starts
+the CLI with a prompt on stdin and reads the answer from stdout. The CLIs run with a minimal
+environment that contains none of the server's secrets. There is a unit test that fails if the
+server code ever references the CLIs' credential files.
+
+This matters because of the providers' terms. Anthropic's terms allow running the unmodified
+Claude Code CLI with your own Claude subscription, but not using the Agent SDK with subscription
+sign-in, nor extracting or handling the subscription token in other software. Springbud is built
+to stay on the allowed side: it is a launcher for the official binary, not a client of the
+subscription API. If you prefer API billing, sign the CLI in with an API account instead
+(`claude auth login --console`). Check the current terms of each provider yourself; you are
+responsible for how you use your subscriptions.
+
+Springbud is an independent project, not affiliated with or endorsed by Anthropic, OpenAI or
+OpenRouter. Product names belong to their owners.
+
+### Agent safety
+
+Anyone who can talk to a paired device can give your agents instructions, and anything an agent
+reads (web pages, email, files) can try to give it instructions too. Springbud limits the damage:
+
+- The transcript is passed as quoted data (`<voice_note>…</voice_note>`), never as system
+  instructions, and never on the command line.
+- The router classifies risk, and a keyword backstop (Swedish and English) catches messages to
+  others, payments and deletions even when the model says "none". Those notes wait for approval.
+  Set `approval: always` on targets that should never act without you.
+- Claude Code CLI targets run with `--permission-mode dontAsk` and `--permission-prompts none`:
+  only tools you allow-list run; Bash, file edits and web access are off unless you opt in per
+  target. `bypassPermissions` is not accepted.
+- Codex targets run in the `read-only` sandbox by default (`workspace-write` is the only other
+  option) with approvals set to `never`.
+- One agent run at a time, with a timeout (default 5 minutes) and the container's memory and
+  process limits.
+
+## Self-hosting
+
+You need a Linux host with Docker, an [OpenRouter](https://openrouter.ai) API key, and a public
+HTTPS address (a reverse proxy or a Cloudflare tunnel in front of `127.0.0.1:3310`). The microphone
+only works in the browser over HTTPS.
+
+```sh
+git clone https://github.com/christopherklint97/springbud.git && cd springbud
+install -m 600 .env.example .env.production      # then fill in PUBLIC_URL and OPENROUTER_API_KEY
+mkdir -p data agent-home workspace/claude workspace/codex config
+sudo chown -R 1000:1000 data agent-home workspace  # the container runs as uid 1000
+cp config/targets.example.yaml config/targets.yaml # then edit
+docker compose up -d --build                       # or ./scripts/deploy.sh to use the CI image
+curl -s http://127.0.0.1:3310/healthz
+```
+
+`scripts/deploy.sh` deploys the image CI publishes to `ghcr.io/<owner>/springbud:sha-<commit>`:
+it pulls it, snapshots the database when the image brings new migrations, tags the running image
+for rollback, restarts and waits for `/healthz`. `./scripts/deploy.sh --rollback` puts the
+previous image back. Migrations are not reversed; restore the snapshot from `data/backups/` if a
+schema change has to be undone.
+
+### Sign in the CLIs
+
+Once, inside the running container (the sign-in is stored in `agent-home/`):
+
+```sh
+docker compose exec -it app claude auth login       # Claude Code CLI: opens a link, paste the code back
+docker compose exec -it app claude auth status --text
+docker compose exec -it app codex login --device-auth # Codex CLI: sign in with ChatGPT on any device
+docker compose exec -it app codex login status
+```
+
+Add MCP servers the usual way, e.g. `docker compose exec -it app claude mcp add --scope user …`,
+or point a target at a file with `mcpConfig`. Remember to allow-list the MCP tools a target may use
+in `allowedTools`.
+
+### Pair a device
+
+```sh
+docker compose exec app bun scripts/pair.ts --name "iPhone"
+```
+
+This prints a QR code, a short code (valid for 10 minutes, single use) and a link. Open the link
+or enter the code in the web recorder; the device gets a long-lived token (stored hashed on the
+server). List and revoke devices:
+
+```sh
+docker compose exec app bun scripts/devices.ts list
+docker compose exec app bun scripts/devices.ts revoke <id or prefix>
+```
+
+### Configure targets
+
+`config/targets.yaml` (see [`config/targets.example.yaml`](config/targets.example.yaml) for all
+options):
+
+```yaml
+targets:
+  - id: claude_code
+    kind: claude_code
+    description: Personal assistant with the user's shopping list and calendar.
+    workdir: /workspace/claude
+    allowedTools: [mcp__grocery__add_item, mcp__calendar__create_event]
+    mode: recent
+
+  - id: codex
+    kind: codex
+    description: Coding questions and small code tasks.
+    workdir: /workspace/codex
+    sandbox: read-only
+
+  - id: home
+    kind: webhook
+    description: Home automation (lights, heating, music).
+    url: https://homeassistant.example.com/api/webhook/springbud
+    secretEnv: WEBHOOK_SECRET_HOME   # the secret itself goes in .env.production
+    mode: new
+    approval: never
+```
+
+Restart after editing: `docker compose restart app`.
+
+### Webhooks
+
+A webhook target receives a `POST` with a JSON body:
+
+```json
+{
+  "type": "springbud.note",
+  "noteId": "0193…",
+  "createdAt": "2026-12-20T12:00:00.000Z",
+  "target": "home",
+  "instruction": "Turn on the kitchen lights",
+  "transcript": "Tänd lamporna i köket",
+  "language": "sv",
+  "conversation": { "mode": "new", "key": "new:0193…" }
+}
+```
+
+with the headers `X-Springbud-Delivery` (the note id), `X-Springbud-Timestamp` (Unix seconds) and
+`X-Springbud-Signature: v1=<hex HMAC-SHA256 of "<timestamp>.<raw body>" with the secret>`. Verify
+the signature with a constant-time compare and reject timestamps more than 5 minutes old. Answer
+2xx within the timeout; a JSON `result` (or `message`, `text`) field becomes the note's result.
+Redirects are not followed.
+
+### Settings
+
+All settings are environment variables in `.env.production`; see [`.env.example`](.env.example).
+Notable ones: `ROUTER_MODEL` (default `anthropic/claude-haiku-5.5`), `STT_MODEL` (default
+`google/gemini-3.1-flash-lite`, with `openai/gpt-transcribe` as fallback), `AUDIO_RETENTION_DAYS`
+(default `0`: delete audio when the note is done), `NTFY_URL` for push notifications, `TIMEZONE`.
+
+Speech goes to OpenRouter for transcription, and the transcript to the router model. Requests ask
+providers not to store prompts (`OPENROUTER_DATA_COLLECTION=deny`). Logs at the default level
+contain no transcripts, results or secrets.
+
+## API
+
+All endpoints except pairing and `/healthz` need `Authorization: Bearer <device token>`.
+
+| Method & path                              | Purpose                                                     |
+| ------------------------------------------ | ----------------------------------------------------------- |
+| `POST /v1/pair` `{code, name}`             | exchange a pairing code for a device token                  |
+| `POST /v1/notes`                           | multipart `audio` (m4a, webm, ogg, wav, mp3; ≤ 2 MB) and/or `transcript`, `language` (`sv`/`en`), `target`, `durationMs`; `Idempotency-Key` header required. 202, or 200 with `duplicate: true` on a retry |
+| `GET /v1/notes?since=<ms or ISO>`          | history, newest first                                       |
+| `GET /v1/notes/:id`                        | one note                                                    |
+| `POST /v1/notes/:id/approve` · `/reject` · `/retry` | resolve an approval, retry a failed note           |
+| `GET /v1/events`                           | Server-Sent Events: `note` events with the full note        |
+| `GET /v1/targets` · `POST /v1/targets/:id/mode` · `POST /v1/targets/:id/reset` | targets and their conversation mode |
+| `GET /v1/devices` · `DELETE /v1/devices/:id` | paired devices                                            |
+| `GET /healthz`                             | health                                                      |
+
+## Development
+
+```sh
+cd server
+bun install
+bun run dev        # http://127.0.0.1:3310, web recorder rebuilt on start
+bun test
+bun run check && bun run typecheck
+```
+
+## License
+
+[AGPL-3.0](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) that allows
+distributing the apps through app stores.
+
+If you use Springbud commercially, I'd love to hear about it: please open an issue or get in touch.
+This is a request, not a condition of the license.

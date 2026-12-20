@@ -1,0 +1,22 @@
+{
+	"include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "web/**/*.ts"],
+	"compilerOptions": {
+		"target": "ES2023",
+		"module": "ESNext",
+		"lib": ["ES2023", "DOM", "DOM.Iterable"],
+		"types": ["bun-types"],
+		"moduleResolution": "bundler",
+		"allowImportingTsExtensions": true,
+		"verbatimModuleSyntax": true,
+		"noEmit": true,
+		"incremental": true,
+		"tsBuildInfoFile": "node_modules/.cache/tsconfig.tsbuildinfo",
+		"checkers": 1,
+		"skipLibCheck": true,
+		"strict": true,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
+		"noFallthroughCasesInSwitch": true,
+		"noUncheckedSideEffectImports": true
+	}
+}

@@ -1,0 +1,140 @@
+name: CI
+
+# Lint, typecheck and unit tests on every change (docs-only changes skip the install and report
+# success); then the Docker image with a smoke test. Main also publishes the image to GHCR.
+# Every job rounds up to whole billable minutes, so keep jobs few.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# PR runs: a newer push cancels the superseded run. Main: one group per commit, so a run that
+# publishes an image is never cancelled or dropped while queued.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  check:
+    name: Lint · Typecheck · Unit tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    outputs:
+      code: ${{ steps.plan.outputs.code }}
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # PR: the merge commit and its base; push: the previous main commit.
+          fetch-depth: 2
+      - name: Plan
+        id: plan
+        working-directory: .
+        env:
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: .github/scripts/ci-plan.sh
+      - uses: oven-sh/setup-bun@v2
+        if: steps.plan.outputs.code == 'true'
+        with:
+          bun-version-file: server/package.json
+      # Caches: main saves, everything else only restores.
+      - name: Restore Bun packages
+        id: bun-cache
+        if: steps.plan.outputs.code == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+      - if: steps.plan.outputs.code == 'true'
+        run: bun install --frozen-lockfile
+      - name: Save Bun packages
+        if: >-
+          steps.plan.outputs.code == 'true' && github.ref == 'refs/heads/main' &&
+          steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
+      - if: steps.plan.outputs.code == 'true'
+        run: bun run check
+      - if: steps.plan.outputs.code == 'true'
+        run: bun run typecheck
+      - if: steps.plan.outputs.code == 'true'
+        run: bun run test
+      - if: steps.plan.outputs.code == 'true'
+        run: bun run build:web
+
+  image:
+    # The production image (arm64 only), built in CI and never on the server. PRs build and smoke
+    # test it without pushing; main pushes a ci-<sha> tag that `publish` promotes.
+    name: Docker image
+    needs: check
+    if: >-
+      github.ref == 'refs/heads/main' || needs.check.outputs.code == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: server
+          platforms: linux/arm64
+          load: true
+          push: ${{ github.ref == 'refs/heads/main' }}
+          provenance: false
+          build-args: VERSION=${{ github.sha }}
+          tags: ${{ env.IMAGE }}:ci-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=AGPL-3.0-only
+          # Layer cache in GHCR, all stages (mode=max). Only main writes it.
+          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache
+          cache-to: >-
+            ${{ github.ref == 'refs/heads/main' &&
+            format('type=registry,ref={0}:buildcache,mode=max', env.IMAGE) || '' }}
+      - name: Smoke test
+        run: .github/scripts/smoke-image.sh "$IMAGE:ci-${{ github.sha }}"
+
+  publish:
+    name: Publish image
+    needs: [check, image]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag sha-<commit> and main
+        run: |
+          docker buildx imagetools create \
+            -t "$IMAGE:sha-${{ github.sha }}" -t "$IMAGE:main" "$IMAGE:ci-${{ github.sha }}"
+          echo "Published \`$IMAGE:sha-${{ github.sha }}\`. Deploy: \`./scripts/deploy.sh\`" >> "$GITHUB_STEP_SUMMARY"
