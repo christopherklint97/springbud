@@ -47,14 +47,14 @@ shoot() { # device bundle-id lang screen file
 	xcrun simctl launch "$dev" "$id" -AppleLanguages "($lang)" -AppleLocale "${lang}_${region}" \
 		-SpringbudDemo "$screen" >/dev/null
 	# Wait for the screen to settle: the simulator sometimes still shows the blank launch
-	# screen after a few seconds. Two equal shots, bigger than a blank screen, or 30 s.
-	local prev="" size i
+	# screen after a few seconds.
+	local size i
 	sleep 3
 	for i in $(seq 1 15); do
 		xcrun simctl io "$dev" screenshot --type=png "$file" >/dev/null 2>&1
 		size=$(stat -f %z "$file")
-		if [ "$(md5 -q "$file")" = "$prev" ] && [ "$size" -gt "${MIN_BYTES:-0}" ]; then break; fi
-		prev=$(md5 -q "$file")
+		# The second shot or later, and clearly more than a blank screen.
+		if [ "$i" -ge 2 ] && [ "$size" -gt "$MIN_BYTES" ]; then break; fi
 		sleep 2
 	done
 	echo "  $file"
@@ -77,7 +77,7 @@ if [ -n "$watch_dev" ] && [ -d "$watch_app" ]; then
 	boot "$watch_dev"
 	watch_id=$(bundle_id "$watch_app")
 	xcrun simctl install "$watch_dev" "$watch_app"
-	export MIN_BYTES=0
+	export MIN_BYTES=12000 # a blank watch screen is about 10 kB
 	for lang in en sv; do
 		for screen in ${WATCH_SCREENS:-idle recording status history}; do
 			shoot "$watch_dev" "$watch_id" "$lang" "$screen" "$out/watch-$lang-$screen.png"

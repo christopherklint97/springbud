@@ -6,8 +6,14 @@
 set -euo pipefail
 out=${1:-build/loc}
 rm -rf "$out"
-xcodebuild -exportLocalizations -project Springbud.xcodeproj -localizationPath "$out" \
-	-exportLanguage sv -sdk iphonesimulator >/dev/null
+mkdir -p "$out"
+# Each target builds for its own platform (no -sdk: that would build the watch app for iOS).
+if ! xcodebuild -exportLocalizations -project Springbud.xcodeproj -localizationPath "$out" \
+	-exportLanguage sv CODE_SIGNING_ALLOWED=NO >"$out/export.log" 2>&1; then
+	grep -E "error:|warning: .*(unavailable|cannot)" "$out/export.log" | sort -u | head -40
+	tail -20 "$out/export.log"
+	exit 1
+fi
 python3 - "$out" <<'PY'
 import glob, sys
 import xml.etree.ElementTree as ET
