@@ -132,7 +132,8 @@ for u in sb-u1 sb-u2; do
 	if docker exec -u "$u" "$name" ls "/workspace/$other" >/dev/null 2>&1; then fail "$u can list /workspace/$other"; fi
 	if docker exec -u "$u" "$name" ls /agent-home >/dev/null 2>&1; then fail "$u can list /agent-home"; fi
 	if docker exec -u "$u" "$name" cat /data/springbud.db >/dev/null 2>&1; then fail "$u can read the database"; fi
-	leaked=$(docker exec -u "$u" "$name" sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^\(WEBHOOK_SECRET_HOME\|SECRETS_KEY\)=' || true)
+	# env -i: `docker exec` itself would hand the container's environment to this shell.
+	leaked=$(docker exec -u "$u" "$name" env -i sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^\(WEBHOOK_SECRET_HOME\|SECRETS_KEY\)=' || true)
 	[ "$leaked" = 0 ] || fail "$u can read the server environment"
 done
 if docker exec -u sb-u2 "$name" cat /agent-home/u1/.claude.json >/dev/null 2>&1; then fail "user 2 can read user 1's sign-in"; fi
