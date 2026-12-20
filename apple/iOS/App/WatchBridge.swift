@@ -21,22 +21,15 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         return session.isPaired && session.isWatchAppInstalled
     }
 
-    /// Sends the current pairing (or "unpaired") to the watch.
+    /// Sends the current pairing (or "unpaired") to the watch: right away when the watch app is
+    /// open, and as the application context, which the watch gets the next time it runs.
     func sendCredentials() {
         guard let session, session.activationState == .activated, session.isWatchAppInstalled else { return }
+        let message = credentialsMessage().dictionary
+        try? session.updateApplicationContext(message)
         if session.isReachable {
-            session.sendMessage(credentialsMessage().dictionary, replyHandler: nil) { _ in
-                WatchBridge.shared.queueCredentials()
-            }
-        } else {
-            queueCredentials()
+            session.sendMessage(message, replyHandler: nil, errorHandler: nil)
         }
-    }
-
-    /// Queued and delivered once, the next time the watch app runs.
-    private func queueCredentials() {
-        guard let session, session.activationState == .activated else { return }
-        session.transferUserInfo(credentialsMessage().dictionary)
     }
 
     private func credentialsMessage() -> WatchMessage {
