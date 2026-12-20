@@ -77,15 +77,24 @@ describe("POST /v1/notes", () => {
 		expect(mode).toBe(0o600);
 	});
 
-	test("the same key from another device is a different note", async () => {
+	test("the same key from another of the user's devices returns the existing note", async () => {
+		// A watch uploads itself; after a timeout its phone relays the same recording.
 		const h = harness();
 		h.pipeline.stop();
-		const a = pairDevice(h);
-		const b = pairDevice(h);
+		const watch = pairDevice(h);
+		const phone = pairDevice(h);
 		const key = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
-		const n1 = (await (await upload(h, a, key)).json()) as NoteView;
-		const n2 = (await (await upload(h, b, key)).json()) as NoteView;
-		expect(n1.id).not.toBe(n2.id);
+		const first = await upload(h, watch, key);
+		expect(first.status).toBe(202);
+		const n1 = (await first.json()) as NoteView;
+		const relayed = await upload(h, phone, key);
+		expect(relayed.status).toBe(200);
+		const n2 = (await relayed.json()) as NoteView & { duplicate: boolean };
+		expect(n2.id).toBe(n1.id);
+		expect(n2.duplicate).toBe(true);
+		expect(h.db.query("SELECT COUNT(*) AS n FROM notes").get()).toEqual({
+			n: 1,
+		});
 	});
 
 	test("rejects missing keys, unknown formats, oversize audio and unknown targets", async () => {

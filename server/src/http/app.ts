@@ -122,6 +122,9 @@ function problem(
 }
 
 const IDEMPOTENCY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const APNS_TOKEN_RE = /^[0-9A-Fa-f]{64,200}$/;
+// A reverse-DNS bundle id (the APNs topic), at most 200 characters.
+const BUNDLE_ID_RE = /^(?=.{3,200}$)[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const LANGUAGES = new Set(["sv", "en"]);
 
 const MIME: Record<string, string> = {
@@ -140,6 +143,8 @@ export function createApp(d: AppDeps) {
 	const pairLimiter = new RateLimiter(5, 15 * 60_000);
 	const pairGlobal = new RateLimiter(30, 60 * 60_000);
 	const authFailures = new RateLimiter(20, 15 * 60_000);
+	// New devices minted by a paired device (a watch through its phone), per user.
+	const companionLimiter = new RateLimiter(10, 60 * 60_000);
 
 	// Static files of the web recorder: an allowlist read once, so no path ever reaches the disk.
 	const webFiles = new Map<string, string>();
@@ -654,6 +659,78 @@ export function createApp(d: AppDeps) {
 		);
 	}
 
+	/**
+	 * A new device for the caller's own user: an Apple Watch gets its token through its paired
+	 * iPhone instead of a pairing code. Answers like POST /v1/pair.
+	 */
+	async function addCompanion(ctx: Ctx, session: Session): Promise<Response> {
+		const key = `companion:${session.user.id}`;
+		if (!companionLimiter.allowed(key, now())) {
+			return problem(
+				429,
+				"rate_limited",
+				"Too many new devices. Try again later.",
+				{
+					"Retry-After": String(companionLimiter.retryAfterSeconds(key, now())),
+				},
+			);
+		}
+		const body = await readJson(ctx.req);
+		const name = typeof body.name === "string" ? body.name.trim() : "";
+		if (!name) return problem(400, "bad_request", "Expected JSON with a name.");
+		companionLimiter.hit(key, now());
+		const { token, device } = new UserData(d.db, session.user).addDevice(
+			name,
+			now(),
+		);
+		log.info("companion device paired", {
+			device: device.id,
+			name: device.name,
+			user: session.user.id,
+			by: session.device.id,
+		});
+		return json(
+			{
+				token,
+				device: { id: device.id, name: device.name },
+				user: { id: session.user.id, name: session.user.name },
+				isAdmin: isAdmin(session),
+			},
+			201,
+		);
+	}
+
+	async function setPushToken(ctx: Ctx, session: Session): Promise<Response> {
+		const data = new UserData(d.db, session.user);
+		if (ctx.req.method === "DELETE") {
+			data.setPushToken(session.device.id, null, now());
+			return new Response(null, { status: 204 });
+		}
+		const body = await readJson(ctx.req);
+		const { token, environment, topic } = body;
+		if (typeof token !== "string" || !APNS_TOKEN_RE.test(token))
+			return problem(400, "bad_request", "token: the APNs device token (hex).");
+		if (environment !== "development" && environment !== "production")
+			return problem(
+				400,
+				"bad_request",
+				"environment: development or production",
+			);
+		if (typeof topic !== "string" || !BUNDLE_ID_RE.test(topic))
+			return problem(400, "bad_request", "topic: the app's bundle id.");
+		data.setPushToken(
+			session.device.id,
+			{ token: token.toLowerCase(), environment, topic },
+			now(),
+		);
+		log.info("push token stored", {
+			device: session.device.id,
+			environment,
+			topic,
+		});
+		return new Response(null, { status: 204 });
+	}
+
 	function quotaProblem(session: Session): Response | null {
 		const over = overQuota(d.db, session.user, d.env, now());
 		if (!over) return null;
@@ -707,7 +784,7 @@ export function createApp(d: AppDeps) {
 				"An idempotency key (client UUID) is required.",
 			);
 		}
-		const existing = data.noteByIdempotencyKey(device.id, idem);
+		const existing = data.noteByIdempotencyKey(idem);
 		if (existing) return json({ ...toView(existing), duplicate: true }, 200);
 		const quota = quotaProblem(session);
 		if (quota) return quota;
@@ -1026,6 +1103,13 @@ export function createApp(d: AppDeps) {
 			if (path === "/v1/devices" && method === "GET") {
 				return json({ devices: data.devices(), current: device.id });
 			}
+			if (path === "/v1/devices/companion" && method === "POST")
+				return addCompanion(ctx, session);
+			if (
+				path === "/v1/devices/push-token" &&
+				(method === "POST" || method === "DELETE")
+			)
+				return setPushToken(ctx, session);
 			const dm = path.match(/^\/v1\/devices\/([0-9a-f-]{36})$/);
 			if (dm && method === "DELETE") {
 				// Only the user's own devices; an admin removes another user's devices by

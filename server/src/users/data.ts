@@ -2,7 +2,14 @@
 // scoped by the user's id. The HTTP layer only reaches notes, devices, conversations, settings
 // and usage through a UserData; connected apps through AppGateway.forUser.
 import type { Database } from "bun:sqlite";
-import { type Device, listDevices, revokeDevice } from "../auth/tokens.ts";
+import {
+	createDevice,
+	type Device,
+	listDevices,
+	type PushToken,
+	revokeDevice,
+	setPushToken,
+} from "../auth/tokens.ts";
 import type { ConversationMode, Env, TargetConfig } from "../config.ts";
 import {
 	getByIdempotencyKey,
@@ -48,8 +55,8 @@ export class UserData {
 		return getUserNote(this.db, this.id, id);
 	}
 
-	noteByIdempotencyKey(deviceId: string, key: string): NoteRow | null {
-		return getByIdempotencyKey(this.db, this.id, deviceId, key);
+	noteByIdempotencyKey(key: string): NoteRow | null {
+		return getByIdempotencyKey(this.db, this.id, key);
 	}
 
 	notes(since: number, limit: number): NoteRow[] {
@@ -64,6 +71,19 @@ export class UserData {
 
 	revokeDevice(idOrPrefix: string, now = Date.now()): Device | null {
 		return revokeDevice(this.db, idOrPrefix, this.id, now);
+	}
+
+	/** A new device of this user, e.g. a watch paired through its phone. */
+	addDevice(name: string, now = Date.now()): { token: string; device: Device } {
+		return createDevice(this.db, this.id, name, now);
+	}
+
+	setPushToken(
+		deviceId: string,
+		push: PushToken | null,
+		now = Date.now(),
+	): boolean {
+		return setPushToken(this.db, this.id, deviceId, push, now);
 	}
 
 	// --- targets --------------------------------------------------------------------------
