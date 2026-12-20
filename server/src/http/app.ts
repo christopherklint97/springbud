@@ -76,10 +76,13 @@ import { addUser, removeUser } from "../users/lifecycle.ts";
 import {
 	getUser,
 	listUsers,
+	ONBOARDING_STEPS,
 	renameUser,
 	setUserAdmin,
 	setUserDisabled,
 	setUserLimits,
+	setUserProfile,
+	type User,
 	UserError,
 	userView,
 } from "../users/store.ts";
@@ -200,6 +203,19 @@ export function createApp(d: AppDeps) {
 	const codeFailures = new RateLimiter(20, 15 * 60_000);
 	const verifyLimiter = new RateLimiter(5, 60 * 60_000);
 	const requestAlerts = new RateLimiter(10, 60 * 60_000);
+	const testPushLimiter = new RateLimiter(5, 15 * 60_000);
+
+	/** What PATCH /v1/me answers: the user's own profile and setup state. */
+	const profile = (u: User) => ({
+		name: u.name,
+		ntfyUrl: u.ntfy_url,
+		language: u.language,
+		onboarding: {
+			step: u.onboarding_step,
+			steps: ONBOARDING_STEPS,
+			done: u.onboarded_at !== null,
+		},
+	});
 
 	// Static files of the web recorder: an allowlist read once, so no path ever reaches the disk.
 	const webFiles = new Map<string, string>();
@@ -891,15 +907,28 @@ export function createApp(d: AppDeps) {
 		const admins = listUsers(d.db).filter(
 			(u) => u.is_admin === 1 && u.disabled_at === null,
 		);
-		void d.notifier.alert(
-			{
-				title: "Springbud: access request",
-				message:
-					"Someone asked for access. Open Household in Springbud to approve or deny.",
-				path: "/#household",
-			},
-			admins,
-		);
+		for (const lang of ["sv", "en"] as const) {
+			const to = admins.filter(
+				(u) => (u.language === "sv") === (lang === "sv"),
+			);
+			if (!to.length) continue;
+			void d.notifier.alert(
+				lang === "sv"
+					? {
+							title: "Springbud: förfrågan",
+							message:
+								"Någon bad om tillgång. Öppna Hushållet i Springbud för att godkänna eller neka.",
+							path: "/#household",
+						}
+					: {
+							title: "Springbud: access request",
+							message:
+								"Someone asked for access. Open Household in Springbud to approve or deny.",
+							path: "/#household",
+						},
+				to,
+			);
+		}
 	}
 
 	/**
@@ -1002,6 +1031,9 @@ export function createApp(d: AppDeps) {
 				email,
 				now: now(),
 			});
+			// The language they signed in with, until they choose in the setup guide.
+			if (body.lang === "sv" || body.lang === "en")
+				user = setUserProfile(d.db, user.id, { language: body.lang }, now());
 			created = true;
 		}
 		const name =
@@ -1478,6 +1510,12 @@ export function createApp(d: AppDeps) {
 					// The address they sign in with, and whether this server sends codes.
 					email: user.email,
 					emailSignIn: Boolean(d.mailer),
+					language: user.language,
+					onboarding: {
+						step: user.onboarding_step,
+						steps: ONBOARDING_STEPS,
+						done: user.onboarded_at !== null,
+					},
 				});
 			if (path === "/v1/me/email" || path === "/v1/me/email/verify")
 				return meEmail(ctx, session);
@@ -1493,27 +1531,64 @@ export function createApp(d: AppDeps) {
 						"bad_request",
 						"ntfyUrl must be a string or null.",
 					);
-				if (body.ntfyUrl !== undefined) {
-					let updated: typeof user;
-					try {
-						updated = setUserLimits(
-							d.db,
-							user.id,
-							{ ntfyUrl: (body.ntfyUrl as string | null) ?? null },
-							d.env.NTFY_URL,
-						);
-					} catch (err) {
-						if (err instanceof UserError)
-							return problem(err.status, "user_error", err.message);
-						throw err;
-					}
+				let updated: User = user;
+				try {
+					d.db.transaction(() => {
+						if (body.name !== undefined)
+							updated = renameUser(d.db, user.id, String(body.name).trim());
+						if (body.ntfyUrl !== undefined)
+							updated = setUserLimits(
+								d.db,
+								user.id,
+								{ ntfyUrl: (body.ntfyUrl as string | null) ?? null },
+								d.env.NTFY_URL,
+							);
+						if (
+							body.language !== undefined ||
+							body.onboardingStep !== undefined ||
+							body.onboardingDone !== undefined
+						)
+							updated = setUserProfile(
+								d.db,
+								user.id,
+								{
+									language: body.language,
+									step: body.onboardingStep,
+									done: body.onboardingDone,
+								},
+								now(),
+							);
+					})();
+				} catch (err) {
+					if (err instanceof UserError)
+						return problem(err.status, "user_error", err.message);
+					throw err;
+				}
+				if (body.ntfyUrl !== undefined)
 					log.info("notifications changed", {
 						user: user.id,
 						ntfy: updated.ntfy_url !== null,
 					});
-					return json({ ntfyUrl: updated.ntfy_url });
-				}
-				return json({ ntfyUrl: user.ntfy_url });
+				return json(profile(updated));
+			}
+			if (path === "/v1/me/notify-test" && method === "POST") {
+				const lang = user.language === "sv" ? "sv" : "en";
+				if (!user.ntfy_url)
+					return problem(409, "conflict", "Set a notification topic first.");
+				if (!d.notifier || !testPushLimiter.hit(`push:${user.id}`, now()))
+					return problem(429, "rate_limited", "Try again later.");
+				const ok = await d.notifier.alert(
+					{
+						title: "Springbud",
+						message:
+							lang === "sv" ? "Notiserna fungerar." : "Notifications work.",
+						path: "/",
+					},
+					[user],
+				);
+				return ok
+					? json({ sent: true })
+					: problem(502, "push_failed", "The notification could not be sent.");
 			}
 			const userRes = await userRoutes(ctx, session);
 			if (userRes) return userRes;

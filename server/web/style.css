@@ -440,3 +440,104 @@ button.danger-inline {
 	font-size: 1.2em;
 	letter-spacing: 0.15em;
 }
+
+/* Sign-in and setup guide */
+#signin input[type="email"],
+#signin-code {
+	font-size: 1.1rem;
+}
+
+#signin-code {
+	letter-spacing: 0.3em;
+	font-family: ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+.guide h2 {
+	margin-top: 0.5rem;
+}
+
+.guide fieldset {
+	border: none;
+	padding: 0;
+	margin: 1rem 0 0;
+}
+
+.guide legend {
+	font-size: 0.9rem;
+	color: var(--muted);
+}
+
+label.choice {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	min-height: 44px;
+	margin: 0;
+	font-size: 1rem;
+	color: var(--fg);
+}
+
+label.choice input {
+	width: auto;
+	min-height: 0;
+}
+
+.guide-nav {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	margin-top: 1.5rem;
+}
+
+.guide-nav .primary {
+	margin-left: auto;
+	min-width: 8rem;
+}
+
+.dots {
+	display: flex;
+	gap: 0.35rem;
+	list-style: none;
+	padding: 0;
+	margin: 0.25rem 0 0;
+}
+
+.dots li {
+	flex: 1;
+	height: 0.3rem;
+	border-radius: 999px;
+	background: var(--line);
+}
+
+.dots li.past,
+.dots li.on {
+	background: var(--accent);
+}
+
+.dots li.on {
+	opacity: 0.6;
+}
+
+ol.steps {
+	padding-left: 1.4rem;
+}
+
+ol.steps li {
+	margin: 0.35rem 0;
+}
+
+.guide .recorder #record {
+	width: min(11rem, 50vw);
+}
+
+.guide-reminder {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.5rem;
+}
+
+.guide-reminder p {
+	margin: 0;
+}

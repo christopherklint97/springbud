@@ -1,6 +1,7 @@
 import { loadApps, oauthResult, pendingFlow, renderApps } from "./apps.ts";
 import { loadAgents, renderAgents, type Ui } from "./connections.ts";
 import { type Lang, STRINGS, type Strings } from "./i18n.ts";
+import { guideStep, guideView, type Onboarding } from "./onboarding.ts";
 import {
 	type Recording,
 	recorderSupported,
@@ -39,6 +40,8 @@ const TOKEN_KEY = "springbud.token";
 const LANG_KEY = "springbud.lang";
 const NOTE_LANG_KEY = "springbud.noteLang";
 const TARGET_KEY = "springbud.target";
+/** The setup guide was put off in this tab ("Later"): show a reminder instead. */
+const GUIDE_LATER_KEY = "springbud.guideLater";
 
 const state = {
 	token: localStorage.getItem(TOKEN_KEY),
@@ -55,6 +58,9 @@ const state = {
 	/** The user's own sign-in address, and whether the server sends codes. */
 	email: null as string | null,
 	emailSignIn: false,
+	/** The setup guide's state on the server, and whether it is on screen. */
+	onboarding: null as Onboarding | null,
+	guide: false,
 	openConnections: false,
 	openUsers: false,
 };
@@ -774,6 +780,112 @@ function guessDeviceName(): string {
 	return "Browser";
 }
 
+/** The record button and its status line (the main screen and the setup guide's test note). */
+function recordButton(): HTMLElement[] {
+	return [
+		h(
+			"button",
+			{
+				id: "record",
+				type: "button",
+				"aria-pressed": "false",
+				"aria-describedby": "flash",
+				onclick: () => onRecordTap(),
+			},
+			h("span", { id: "level", "aria-hidden": "true" }),
+			h("span", { id: "record-label" }, t.record),
+		),
+		h("p", { id: "flash", role: "status", "aria-live": "polite" }),
+	];
+}
+
+/** A note on the main screen while the setup guide is unfinished. */
+function guideReminder(): HTMLElement | null {
+	const o = state.onboarding;
+	if (!o || o.done) return null;
+	return h(
+		"div",
+		{ class: "card guide-reminder" },
+		h(
+			"p",
+			{},
+			`${t.guideReminder} (${t.guideStep} ${o.step + 1} / ${o.steps})`,
+		),
+		h(
+			"button",
+			{
+				type: "button",
+				class: "primary",
+				id: "guide-resume",
+				onclick: () => openGuide(o.step),
+			},
+			t.guideResume,
+		),
+	);
+}
+
+function openGuide(step: number): void {
+	sessionStorage.removeItem(GUIDE_LATER_KEY);
+	guideStep(step);
+	state.guide = true;
+	render();
+	window.scrollTo(0, 0);
+}
+
+function closeGuide(): void {
+	if (!state.onboarding?.done) sessionStorage.setItem(GUIDE_LATER_KEY, "1");
+	state.guide = false;
+	render();
+	window.scrollTo(0, 0);
+}
+
+function setLang(lang: Lang, save = true): void {
+	state.lang = lang;
+	localStorage.setItem(LANG_KEY, lang);
+	render();
+	// Signed in: the language is the user's, on every device.
+	if (save && state.token)
+		void api("/v1/me", {
+			method: "PATCH",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ language: lang }),
+		}).catch(() => {});
+}
+
+function setupGuide(): HTMLElement {
+	return guideView(ui, {
+		me: () => ({
+			name: state.me?.name ?? "",
+			lang: state.lang,
+			ntfyUrl: state.ntfyUrl,
+		}),
+		setLang: (lang) => setLang(lang, false),
+		saved: (p) => {
+			if (state.me) state.me.name = p.name;
+			state.ntfyUrl = p.ntfyUrl;
+			state.onboarding = p.onboarding;
+		},
+		recorder: () =>
+			h(
+				"div",
+				{ class: "recorder" },
+				...recordButton(),
+				h("section", { id: "current", class: "card", "aria-live": "polite" }),
+			),
+		openConnections: () => {
+			sessionStorage.setItem(GUIDE_LATER_KEY, "1");
+			state.guide = false;
+			state.openConnections = true;
+			render();
+			void loadAgents(ui);
+			void loadApps(ui);
+			document.querySelector("#connections")?.scrollIntoView();
+		},
+		close: closeGuide,
+		rerender: render,
+	});
+}
+
 function mainView(): HTMLElement {
 	const noteLang = h(
 		"select",
@@ -811,22 +923,11 @@ function mainView(): HTMLElement {
 			{ id: "offline", class: "muted", hidden: state.connected },
 			t.offline,
 		),
+		guideReminder(),
 		h(
 			"section",
 			{ class: "recorder" },
-			h(
-				"button",
-				{
-					id: "record",
-					type: "button",
-					"aria-pressed": "false",
-					"aria-describedby": "flash",
-					onclick: () => onRecordTap(),
-				},
-				h("span", { id: "level", "aria-hidden": "true" }),
-				h("span", { id: "record-label" }, t.record),
-			),
-			h("p", { id: "flash", role: "status", "aria-live": "polite" }),
+			...recordButton(),
 			h(
 				"div",
 				{ class: "row" },
@@ -895,6 +996,17 @@ function mainView(): HTMLElement {
 			notificationsView(),
 			state.emailSignIn && emailView(),
 			h(
+				"div",
+				{ class: "target" },
+				h("strong", {}, t.guideTitle),
+				h("p", { class: "muted" }, t.guideSettingsHelp),
+				h(
+					"button",
+					{ type: "button", id: "open-guide", onclick: () => openGuide(0) },
+					t.guideOpen,
+				),
+			),
+			h(
 				"button",
 				{
 					type: "button",
@@ -940,6 +1052,11 @@ function render(): void {
 		);
 		return;
 	}
+	if (state.guide) {
+		main.replaceChildren(setupGuide());
+		renderCurrent();
+		return;
+	}
 	main.replaceChildren(mainView());
 	renderSettings();
 	renderHistory();
@@ -950,11 +1067,9 @@ function render(): void {
 }
 
 async function boot(): Promise<void> {
-	$("#lang").addEventListener("click", () => {
-		state.lang = state.lang === "sv" ? "en" : "sv";
-		localStorage.setItem(LANG_KEY, state.lang);
-		render();
-	});
+	$("#lang").addEventListener("click", () =>
+		setLang(state.lang === "sv" ? "en" : "sv"),
+	);
 	if (location.hash.includes("code=") && state.token) {
 		// A pairing link opened on an already paired browser: keep the current pairing.
 		history.replaceState(null, "", "/");
@@ -964,6 +1079,11 @@ async function boot(): Promise<void> {
 	const focusNote = new URLSearchParams(location.hash.slice(1)).get("note");
 	if (focusNote) state.currentId = focusNote;
 	await start();
+}
+
+/** Back from an app's sign-in: Connections, not the guide, shows how it went. */
+function oauthResultPending(): boolean {
+	return new URLSearchParams(location.search).has("result") || pendingFlow();
 }
 
 async function start(): Promise<void> {
@@ -976,11 +1096,30 @@ async function start(): Promise<void> {
 			ntfyUrl?: string | null;
 			email?: string | null;
 			emailSignIn?: boolean;
+			language?: string | null;
+			onboarding?: Onboarding;
 		}>("/v1/me");
 		state.me = me.user ?? null;
 		state.ntfyUrl = me.ntfyUrl ?? null;
 		state.email = me.email ?? null;
 		state.emailSignIn = me.emailSignIn === true;
+		if (
+			(me.language === "sv" || me.language === "en") &&
+			me.language !== state.lang
+		) {
+			state.lang = me.language;
+			localStorage.setItem(LANG_KEY, state.lang);
+		}
+		state.onboarding = me.onboarding ?? null;
+		if (
+			state.onboarding &&
+			!state.onboarding.done &&
+			sessionStorage.getItem(GUIDE_LATER_KEY) !== "1" &&
+			!oauthResultPending()
+		) {
+			guideStep(state.onboarding.step);
+			state.guide = true;
+		}
 		state.isAdmin = Boolean(me.user?.isAdmin ?? me.isAdmin);
 		render();
 		if (state.openUsers && state.isAdmin) void loadUsers(ui, state.me?.id ?? 0);

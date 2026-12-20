@@ -41,6 +41,12 @@ const LIVE = new Set(["starting", "open_link", "verifying"]);
 let agents: Agent[] = [];
 let pollTimer = 0;
 const consoleChoice: Record<string, boolean> = {};
+/** The setup guide shows one CLI per step; null: all of them (Connections). */
+let only: Agent["provider"] | null = null;
+
+export function setAgentFilter(provider: Agent["provider"] | null): void {
+	only = provider;
+}
 
 function post(body: unknown): RequestInit {
 	return {
@@ -184,10 +190,11 @@ export function renderAgents(ui: Ui): void {
 	const { h } = ui;
 	const t = ui.t();
 	box.replaceChildren(
-		h("h3", {}, t.accounts),
-		h("p", { class: "muted" }, t.accountsHelp),
+		...(only
+			? []
+			: [h("h3", {}, t.accounts), h("p", { class: "muted" }, t.accountsHelp)]),
 	);
-	for (const a of agents) {
+	for (const a of agents.filter((x) => !only || x.provider === only)) {
 		const [name, cli] = label(t, a.provider);
 		const live = a.login && LIVE.has(a.login.state);
 		const status = a.connected
