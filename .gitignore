@@ -12,3 +12,6 @@ dist
 *.db
 *.db-*
 .DS_Store
+server/e2e/.run/
+server/test-results/
+server/playwright-report/

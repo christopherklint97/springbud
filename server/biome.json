@@ -8,6 +8,7 @@
 			"**/scripts/**/*",
 			"**/test/**/*",
 			"**/web/**/*",
+			"**/e2e/*.ts",
 			"!**/*.md",
 			"!**/dist"
 		]
@@ -21,7 +22,7 @@
 	"javascript": { "formatter": { "quoteStyle": "double" } },
 	"overrides": [
 		{
-			"includes": ["**/test/**"],
+			"includes": ["**/test/**", "**/e2e/**"],
 			"linter": { "rules": { "style": { "noNonNullAssertion": "off" } } }
 		}
 	]

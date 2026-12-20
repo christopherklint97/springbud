@@ -76,6 +76,49 @@ jobs:
       - if: steps.plan.outputs.code == 'true'
         run: bun run build:web
 
+  e2e:
+    # The sign-up flow end to end in Chromium (fake microphone, stub OpenRouter, codes written to
+    # a file; never Resend). PRs only: main is not re-run, it was verified on the PR.
+    name: End-to-end (Playwright)
+    needs: check
+    if: >-
+      github.event_name != 'push' && needs.check.outputs.code == 'true'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    container:
+      # Keep in step with @playwright/test in server/package.json.
+      image: mcr.microsoft.com/playwright:v1.66.0-noble
+      options: --ipc=host
+    env:
+      HOME: /root
+    defaults:
+      run:
+        working-directory: server
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install unzip (setup-bun)
+        working-directory: .
+        run: apt-get update -qq && apt-get install -y -qq unzip > /dev/null
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: server/package.json
+      - name: Restore Bun packages
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run e2e
+      - name: Upload screenshots and traces
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-results
+          path: server/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
   image:
     # The production image (arm64 only), built in CI and never on the server. PRs build and smoke
     # test it without pushing; main pushes a ci-<sha> tag that `publish` promotes.

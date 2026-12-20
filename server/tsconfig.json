@@ -1,5 +1,5 @@
 {
-	"include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "web/**/*.ts"],
+	"include": ["src/**/*.ts", "scripts/**/*.ts", "test/**/*.ts", "web/**/*.ts", "e2e/**/*.ts"],
 	"compilerOptions": {
 		"target": "ES2023",
 		"module": "ESNext",
