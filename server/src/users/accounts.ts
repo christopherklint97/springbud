@@ -12,9 +12,9 @@ import {
 } from "../targets/runner.ts";
 import type { User } from "./store.ts";
 
-type Exec = (argv: string[]) => Promise<{ code: number; out: string }>;
+export type Exec = (argv: string[]) => Promise<{ code: number; out: string }>;
 
-async function spawnExec(
+export async function spawnExec(
 	argv: string[],
 ): Promise<{ code: number; out: string }> {
 	const proc = Bun.spawn(argv, {

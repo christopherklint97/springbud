@@ -112,10 +112,15 @@ reads (web pages, email, files) can try to give it instructions too. Springbud l
 - Connected apps' tools that may delete or overwrite data (`destructiveHint`), or that change data
   without saying they are safe, always wait for approval, whether the router or an agent calls
   them; see [Connected apps](#connected-apps).
-- Known limit: the container uses the host network (so a local tunnel or proxy can reach it on
-  loopback), which means an agent that can run commands or fetch URLs can also reach services
-  listening on the host's loopback. Keep `allowBash` and `allowWeb` off unless you need them, and
-  prefer `read-only` for Codex.
+- The agents' network is limited: the users' agent accounts can reach the internet, the
+  container's DNS resolver and Springbud's own apps proxy, nothing else. Services on the host
+  (its loopback, other containers' published ports), the local network, link-local and CGNAT
+  (tailnet) addresses and IPv6 are refused, so an agent that can run commands or fetch URLs
+  cannot reach your router, Home Assistant or other self-hosted apps except through their public
+  addresses. See [Agent network](#agent-network). Still keep `allowBash` and `allowWeb` off unless
+  you need them, and prefer `read-only` for Codex.
+- Per-user accounts protect household members from each other's agents, not from the server:
+  the one server process may start any user's CLI. See the [isolation model](#household).
 
 ## Self-hosting
 
@@ -133,6 +138,28 @@ cp config/targets.example.yaml config/targets.yaml # then edit
 docker compose up -d --build                       # or ./scripts/deploy.sh to use the CI image
 curl -s http://127.0.0.1:3310/healthz
 ```
+
+### Agent network
+
+The container has its own Docker network and publishes only `127.0.0.1:3310` on the host, for the
+tunnel or reverse proxy. Its connections arrive from the network's gateway, which
+`TRUSTED_PROXIES=gateway` (set in `compose.yaml`) trusts for the `CF-Connecting-IP` header.
+
+At start the server runs the root-owned `springbud-egress` helper (through `sudo`, like the
+account helper), which adds nftables rules to the container's own network namespace. They match
+the agent accounts' uids (20000-29999) and allow only:
+
+- the internet (public IPv4 addresses),
+- the container's DNS resolver,
+- the apps proxy on `127.0.0.1:APPS_PROXY_PORT`.
+
+Everything else from those accounts is refused: loopback (including the server's own port),
+private, link-local, CGNAT, multicast and IPv6 addresses. The server and the rest of the container
+are not limited. This needs `cap_add: [NET_ADMIN]` (in `compose.yaml`); only root in the container
+can use it, and only the server may run the helper as root, so an agent cannot lift its own
+limit. The rules live in the container's namespace and never touch the host's firewall, which is
+why the container must not use `network_mode: host`. If the helper fails, the server stops instead
+of running agents without the limit; `AGENT_EGRESS=open` turns the limit off (not recommended).
 
 `scripts/deploy.sh` deploys the image CI publishes to `ghcr.io/<owner>/springbud:sha-<commit>`:
 it pulls it, snapshots the database when the image brings new migrations, tags the running image
@@ -320,6 +347,11 @@ becomes `/workspace/u<id>/claude`. Every database query for a user's data goes t
 scoped layer (`UserData`, and the app gateway per user), and the tests check every API for
 cross-user access. Deleting a user removes their devices, notes, audio, connected apps with their
 tokens, the account, its home and its workspace.
+
+What this model does not separate: the server itself. It is one process that may start any
+user's CLI through the launcher (that is how it runs each user's notes), so a flaw in the server,
+or anyone who controls it, can act as any user's agent account. The accounts protect users from
+each other's agents, not from the server; keep the host and the `.env.production` secrets safe.
 
 One container with per-user accounts was chosen over a container per user: it needs no Docker
 access from the server, adds no memory per person, and the kernel's file permissions give the same

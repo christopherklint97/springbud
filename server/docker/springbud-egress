@@ -1,0 +1,63 @@
+#!/bin/sh
+# springbud-egress: limits where the users' agent accounts may connect. Run as root at start.
+#
+#   springbud-egress <apps proxy port>
+#   springbud-egress --print <apps proxy port>   (prints the rules instead of applying them)
+#
+# The agent accounts (uids 20000-29999) may reach the internet, the container's DNS resolver and
+# Springbud's own apps proxy on loopback, nothing else: no loopback services, no private, link-local
+# or CGNAT addresses (the host, the LAN, a tailnet), no multicast and no IPv6. The server and the
+# rest of the container are not affected. The rules live in the container's own network namespace
+# (the container must not use the host network), so they cannot touch the host's firewall.
+set -eu
+die() {
+	echo "springbud-egress: $*" >&2
+	exit 1
+}
+print=0
+if [ "${1:-}" = --print ]; then
+	print=1
+	shift
+fi
+port=${1:-}
+case $port in '' | 0* | *[!0-9]*) die "usage: springbud-egress <apps proxy port>" ;; esac
+[ "$port" -le 65535 ] || die "bad port"
+
+# The resolvers the container uses. Docker's embedded resolver (127.0.0.11) is redirected to a
+# random port before these rules see it, so it is allowed on every port.
+dns=""
+for ns in $(awk '$1 == "nameserver" && $2 ~ /^[0-9.]+$/ { print $2 }' /etc/resolv.conf); do
+	if [ "$ns" = 127.0.0.11 ]; then
+		dns="$dns
+		ip daddr 127.0.0.11 accept"
+	else
+		dns="$dns
+		ip daddr $ns meta l4proto { tcp, udp } th dport 53 accept"
+	fi
+done
+
+rules() {
+	cat <<NFT
+table inet springbud_egress
+delete table inet springbud_egress
+table inet springbud_egress {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skuid != 20000-29999 accept
+		ct state established,related accept
+		meta nfproto ipv6 reject with icmpx type admin-prohibited$dns
+		ip daddr 127.0.0.1 tcp dport $port accept
+		ip daddr {
+			0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+			192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3
+		} reject with icmpx type admin-prohibited
+	}
+}
+NFT
+}
+if [ "$print" = 1 ]; then
+	rules
+	exit 0
+fi
+rules | nft -f -
+echo "springbud-egress: agent accounts limited to the internet and the apps proxy (port $port)"

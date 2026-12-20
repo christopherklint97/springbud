@@ -52,15 +52,18 @@ LABEL org.opencontainers.image.source="https://github.com/christopherklint97/spr
 WORKDIR /app
 # The server runs as "bun". Each Springbud user's agent CLIs run as that user's own account
 # (sb-u<id>, created at runtime by springbud-account from the uids in the database). sudo lets
-# bun do exactly two things: run springbud-account as root, and run the springbud-agent launcher
-# as a member of springbud-agents. No account can read another's home, the server's secrets or
-# its database, and the server cannot read the agent homes in /agent-home.
-RUN apt-get update && apt-get install -y --no-install-recommends sudo \
+# bun do exactly three things: run springbud-account and springbud-egress (the agents' network
+# limit, applied once at start) as root, and run the springbud-agent launcher as a member of
+# springbud-agents. No account can read another's home, the server's secrets or its database,
+# and the server cannot read the agent homes in /agent-home. The agent accounts have no sudo
+# rights, so they cannot use the container's NET_ADMIN capability to lift their network limit.
+RUN apt-get update && apt-get install -y --no-install-recommends sudo nftables \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 19999 springbud-agents \
     && printf '%s\n' \
        'Defaults:bun !lecture, !syslog, env_reset' \
        'bun ALL=(root) NOPASSWD: /usr/local/sbin/springbud-account' \
+       'bun ALL=(root) NOPASSWD: /usr/local/sbin/springbud-egress' \
        'bun ALL=(%springbud-agents) NOPASSWD: /usr/local/libexec/springbud-agent' \
        >/etc/sudoers.d/springbud \
     && chmod 440 /etc/sudoers.d/springbud \
@@ -82,6 +85,7 @@ COPY --chmod=755 docker/agent-cli.sh /usr/local/bin/claude
 COPY --chmod=755 docker/agent-cli.sh /usr/local/bin/codex
 COPY --chmod=755 docker/springbud-agent /usr/local/libexec/springbud-agent
 COPY --chmod=755 docker/springbud-account /usr/local/sbin/springbud-account
+COPY --chmod=755 docker/springbud-egress /usr/local/sbin/springbud-egress
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=web /app/dist/web ./dist/web
 COPY package.json tsconfig.json ./
@@ -91,5 +95,5 @@ COPY scripts/pair.ts scripts/devices.ts scripts/users.ts ./scripts/
 USER bun
 EXPOSE 3310
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD bun -e "fetch('http://'+(process.env.HOST||'127.0.0.1')+':'+(process.env.PORT||3310)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD bun -e "fetch('http://127.0.0.1:'+(process.env.PORT||3310)+'/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 CMD ["bun", "src/main.ts"]
