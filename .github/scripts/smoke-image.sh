@@ -101,7 +101,9 @@ echo "== connected apps"
 apps=$(curl -sf -H "$auth" http://127.0.0.1:3310/v1/apps/presets)
 grep -q '"id":"familjen"' <<<"$apps" || fail "app presets: $apps"
 curl -sf -H "$auth" http://127.0.0.1:3310/v1/apps | grep -q '"apps":\[\]' || fail "apps list"
-[ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:3310/oauth/callback?code=x&state=unknown')" = 302 ] || fail "oauth callback"
+[ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:3310/oauth/callback?code=x&state=unknown')" = 400 ] || fail "oauth callback"
+curl -s -H 'Accept-Language: en' 'http://127.0.0.1:3310/oauth/callback?code=x&state=unknown' | grep -q 'sign-in link is not valid' || fail "oauth callback page"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -d 'flow=x&token=y' http://127.0.0.1:3310/oauth/confirm)" = 400 ] || fail "oauth confirm"
 [ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3310/oauth/callback)" = 400 ] || fail "oauth callback without state"
 # The agents' endpoint listens on loopback inside the container and wants a run token.
 proxy=$(docker exec "$name" bun -e 'const r = await fetch("http://127.0.0.1:3311/mcp", {method: "POST", body: "{}"}); console.log(r.status)')
