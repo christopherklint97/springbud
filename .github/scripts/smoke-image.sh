@@ -53,6 +53,22 @@ token=$(curl -sf -X POST -H 'Content-Type: application/json' \
 auth="Authorization: Bearer $token"
 curl -sf -H "$auth" http://127.0.0.1:3310/v1/targets | grep -q '"home"' || fail "targets"
 
+echo "== agent sign-in relay"
+# The first paired device is the admin; the real CLIs report "not connected" through the relay,
+# and the Claude CLI's own sign-in shows its link (cancelled again before anything is entered).
+agents=$(curl -sf -H "$auth" http://127.0.0.1:3310/v1/connections/agents)
+grep -q '"provider":"claude"[^}]*"connected":false' <<<"$agents" || fail "claude status: $agents"
+grep -q '"provider":"codex"[^}]*"connected":false' <<<"$agents" || fail "codex status: $agents"
+curl -sf -X POST -H "$auth" -H 'Content-Type: application/json' -d '{}' \
+	http://127.0.0.1:3310/v1/connections/agents/claude/login >/dev/null || fail "start sign-in"
+for _ in $(seq 1 30); do
+	login=$(curl -sf -H "$auth" http://127.0.0.1:3310/v1/connections/agents/claude/login)
+	grep -q '"state":"open_link"' <<<"$login" && break
+	sleep 0.5
+done
+grep -q '"url":"https://claude.ai/' <<<"$login" || fail "no sign-in link: $(sed 's/"url":"[^"]*"/"url":"…"/' <<<"$login")"
+curl -sf -X DELETE -H "$auth" http://127.0.0.1:3310/v1/connections/agents/claude/login | grep -q '"state":"cancelled"' || fail "cancel sign-in"
+
 echo "== agent isolation"
 # The server starts the CLIs as the agent user; the agent user cannot see the server's
 # environment (secrets) or database, and the server cannot read the CLIs' home.

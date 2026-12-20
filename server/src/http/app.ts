@@ -15,6 +15,11 @@ import {
 	type Env,
 	type TargetConfig,
 } from "../config.ts";
+import {
+	AGENT_PROVIDERS,
+	type AgentConnections,
+	type AgentProvider,
+} from "../connections/agents.ts";
 import { log } from "../log.ts";
 import { deleteAudio, saveAudio, sniffAudio } from "../notes/audio.ts";
 import type { NoteEvents } from "../notes/events.ts";
@@ -43,6 +48,8 @@ export type AppDeps = {
 	events: NoteEvents;
 	webDir: string;
 	version: string;
+	/** The agent CLIs' sign-in relay (admin only). */
+	agents?: AgentConnections;
 	now?: () => number;
 };
 
@@ -169,6 +176,86 @@ export function createApp(d: AppDeps) {
 		return device;
 	}
 
+	function forbidden(): Response {
+		return problem(
+			403,
+			"forbidden",
+			"Only an admin device can do this. Pair one with scripts/pair.ts --admin.",
+		);
+	}
+
+	async function readJson(req: Request): Promise<Record<string, unknown>> {
+		try {
+			const body = await req.json();
+			return body && typeof body === "object"
+				? (body as Record<string, unknown>)
+				: {};
+		} catch {
+			return {};
+		}
+	}
+
+	/** /v1/connections/agents…: the CLIs' own sign-in, relayed. Admin only. */
+	async function agentRoutes(
+		ctx: Ctx,
+		device: Device,
+	): Promise<Response | null> {
+		const { url, req } = ctx;
+		const path = url.pathname;
+		if (!path.startsWith("/v1/connections/agents")) return null;
+		if (!device.is_admin) return forbidden();
+		const agents = d.agents;
+		if (!agents) return problem(503, "unavailable", "Agent sign-in is off.");
+		if (path === "/v1/connections/agents" && req.method === "GET") {
+			const list = await Promise.all(
+				AGENT_PROVIDERS.map(async (p) => ({
+					...(await agents.status(p)),
+					login: agents.current(p),
+				})),
+			);
+			return json({ agents: list });
+		}
+		const m = path.match(
+			/^\/v1\/connections\/agents\/(claude|codex)\/(login|login\/code|logout|status)$/,
+		);
+		if (!m) return problem(404, "not_found", "No such endpoint.");
+		const provider = m[1] as AgentProvider;
+		const action = m[2];
+		if (action === "status" && req.method === "GET")
+			return json({
+				...(await agents.status(provider)),
+				login: agents.current(provider),
+			});
+		if (action === "login" && req.method === "GET")
+			return json({ login: agents.current(provider) });
+		if (action === "login" && req.method === "POST") {
+			const body = await readJson(req);
+			const method = body.method === "console" ? "console" : "subscription";
+			log.info("agent sign-in requested", { provider, device: device.id });
+			try {
+				return json({ login: agents.start(provider, method) }, 202);
+			} catch (err) {
+				return problem(503, "unavailable", (err as Error).message);
+			}
+		}
+		if (action === "login" && req.method === "DELETE")
+			return json({ login: agents.cancel(provider) });
+		if (action === "login/code" && req.method === "POST") {
+			const body = await readJson(req);
+			try {
+				// The code goes to the CLI's stdin and nowhere else (not logged, not stored).
+				return json({ login: agents.submitCode(provider, body.code) }, 202);
+			} catch (err) {
+				return problem(409, "conflict", (err as Error).message);
+			}
+		}
+		if (action === "logout" && req.method === "POST") {
+			log.info("agent sign-out requested", { provider, device: device.id });
+			return json(await agents.logout(provider));
+		}
+		return problem(405, "method_not_allowed", "Method not allowed.");
+	}
+
 	async function pair(ctx: Ctx): Promise<Response> {
 		const key = `pair:${ctx.ip}`;
 		if (
@@ -206,11 +293,16 @@ export function createApp(d: AppDeps) {
 				"The code is wrong, used or expired.",
 			);
 		}
-		log.info("device paired", { device: res.device.id, name: res.device.name });
+		log.info("device paired", {
+			device: res.device.id,
+			name: res.device.name,
+			admin: res.device.is_admin === 1,
+		});
 		return json(
 			{
 				token: res.token,
 				device: { id: res.device.id, name: res.device.name },
+				isAdmin: res.device.is_admin === 1,
 			},
 			201,
 		);
@@ -415,7 +507,10 @@ export function createApp(d: AppDeps) {
 			const device = requireDevice(ctx);
 			if (device instanceof Response) return device;
 
-			if (path === "/v1/me" && method === "GET") return json({ device });
+			if (path === "/v1/me" && method === "GET")
+				return json({ device, isAdmin: device.is_admin === 1 });
+			const agentRes = await agentRoutes(ctx, device);
+			if (agentRes) return agentRes;
 			if (path === "/v1/events" && method === "GET") return events(ctx);
 
 			if (path === "/v1/notes" && method === "POST")

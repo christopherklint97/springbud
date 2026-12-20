@@ -64,7 +64,9 @@ in to each CLI yourself, inside the container, with your own subscription. Their
 in the CLIs' own files in the `agent-home` volume.
 
 **The Springbud server never reads, copies, logs or proxies those credentials.** It only starts
-the CLI with a prompt on stdin and reads the answer from stdout. Inside the container the CLIs run
+the CLI with a prompt on stdin and reads the answer from stdout (and, when you connect an account
+from the web UI, relays the CLI's own sign-in prompt; see
+[Connect your agent accounts](#connect-your-agent-accounts)). Inside the container the CLIs run
 as their own user (`agent`), separate from the server's user (`bun`): the server cannot read the
 CLIs' sign-in, and an agent cannot read the server's database, secrets or memory. The CLIs get a
 minimal environment that contains none of the server's secrets. A unit test fails if the server
@@ -130,20 +132,53 @@ for rollback, restarts and waits for `/healthz`. `./scripts/deploy.sh --rollback
 previous image back. Migrations are not reversed; restore the snapshot from `data/backups/` if a
 schema change has to be undone.
 
-### Sign in the CLIs
+### Connect your agent accounts
 
-Once, inside the running container (the sign-in is stored in `agent-home/`):
+Open **Connections → Agent accounts** in the web recorder on an admin device (see
+[Pair a device](#pair-a-device)) and tap **Connect**:
+
+- **Claude** runs `claude auth login` (subscription sign-in, or API billing through the Console)
+  on the server. Tap **Open sign-in page**, sign in on claude.ai, copy the code the page shows and
+  paste it back into Springbud.
+- **ChatGPT** runs `codex login --device-auth`. Tap **Open sign-in page**, sign in, and enter the
+  device code Springbud shows. Device code sign-in has to be turned on in ChatGPT's security
+  settings first.
+
+Springbud confirms with `claude auth status` / `codex login status`; **Disconnect** runs the CLI's
+own logout. The same steps work from a shell:
 
 ```sh
-docker compose exec -it app claude auth login       # Claude Code CLI: opens a link, paste the code back
+docker compose exec -it app claude auth login       # opens a link, paste the code back
 docker compose exec -it app claude auth status --text
-docker compose exec -it app codex login --device-auth # Codex CLI: sign in with ChatGPT on any device
+docker compose exec -it app codex login --device-auth
 docker compose exec -it app codex login status
 ```
 
 Add MCP servers the usual way, e.g. `docker compose exec -it app claude mcp add --scope user …`,
 or point a target at a file with `mcpConfig`. Remember to allow-list the MCP tools a target may use
 in `allowedTools`.
+
+#### How the sign-in relay handles your account
+
+- The server starts the official CLI's own login as the `agent` user and reads its terminal
+  output only to find the sign-in link (on the provider's own domain) and, for Codex, the device
+  code. That output stays in memory, is never logged and is dropped when the login ends.
+- The code you paste goes straight to the CLI's stdin. It is not logged, stored or kept.
+- The CLI writes its credentials into `agent-home/`, which the server's user cannot read. The
+  server never reads, copies, stores or logs them; status comes from the CLIs' own status
+  commands.
+- Only admin devices can connect, disconnect or see this screen.
+
+#### Your accounts only
+
+Springbud is self-hosted and single-user: each person who runs it signs the CLIs in with **their
+own** accounts. Do not connect anyone else's subscription, and do not run a shared or hosted
+Springbud where other people use your subscription or you use theirs: that is not supported and
+the providers' terms do not allow it (Anthropic does not allow third-party products to offer
+Claude subscription sign-in, and neither provider allows sharing an account). Springbud stays
+on the allowed side by being a launcher for the unmodified CLIs on your own machine, which then
+use your own sign-in; it is not a client of the subscription API, and it never handles the
+tokens. Usage still counts against your plan's limits, which assume ordinary individual use.
 
 ### Pair a device
 
@@ -153,10 +188,15 @@ docker compose exec app bun scripts/pair.ts --name "iPhone"
 
 This prints a QR code, a short code (valid for 10 minutes, single use) and a link. Open the link
 or enter the code in the web recorder; the device gets a long-lived token (stored hashed on the
-server). List and revoke devices:
+server).
+
+The first device you pair is the **admin**: only admin devices can connect accounts and apps.
+Pair another admin with `--admin`, or promote one later. List, promote and revoke devices:
 
 ```sh
+docker compose exec app bun scripts/pair.ts --name "Laptop" --admin
 docker compose exec app bun scripts/devices.ts list
+docker compose exec app bun scripts/devices.ts admin <id or prefix>     # or: unadmin
 docker compose exec app bun scripts/devices.ts revoke <id or prefix>
 ```
 
@@ -239,6 +279,11 @@ All endpoints except pairing and `/healthz` need `Authorization: Bearer <device 
 | `GET /v1/events`                           | Server-Sent Events: `note` events with the full note        |
 | `GET /v1/targets` · `POST /v1/targets/:id/mode` · `POST /v1/targets/:id/reset` | targets and their conversation mode |
 | `GET /v1/devices` · `DELETE /v1/devices/:id` | paired devices                                            |
+| `GET /v1/me`                               | this device, and whether it is an admin                     |
+| `GET /v1/connections/agents`               | admin: sign-in status of the agent CLIs                     |
+| `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | admin: start (`claude`: `subscription` or `console`; `codex`), poll or cancel the CLI's sign-in |
+| `POST /v1/connections/agents/:cli/login/code` `{code}` | admin: paste the code back to the Claude CLI     |
+| `POST /v1/connections/agents/:cli/logout`  | admin: the CLI's own logout                                 |
 | `GET /healthz`                             | health                                                      |
 
 ## Development

@@ -8,6 +8,7 @@ import {
 	type TargetConfig,
 	targetSchema,
 } from "../src/config.ts";
+import type { AgentConnections } from "../src/connections/agents.ts";
 import { openDb } from "../src/db.ts";
 import { createApp } from "../src/http/app.ts";
 import { setLogLevel } from "../src/log.ts";
@@ -118,10 +119,15 @@ export type Harness = {
 	events: NoteEvents;
 	app: ReturnType<typeof createApp>;
 	clock: { now: number };
+	agents?: AgentConnections;
 };
 
 export function harness(
-	opts: { targets?: TargetConfig[]; env?: Record<string, string> } = {},
+	opts: {
+		targets?: TargetConfig[];
+		env?: Record<string, string>;
+		agents?: AgentConnections;
+	} = {},
 ): Harness {
 	const env = testEnv(opts.env);
 	const db = openDb(":memory:");
@@ -148,9 +154,20 @@ export function harness(
 		events,
 		webDir: join(env.DATA_DIR, "no-web"),
 		version: "test",
+		agents: opts.agents,
 		now: () => clock.now,
 	});
-	return { db, env, model, runner, pipeline, events, app, clock };
+	return {
+		db,
+		env,
+		model,
+		runner,
+		pipeline,
+		events,
+		app,
+		clock,
+		agents: opts.agents,
+	};
 }
 
 /** A minimal MP4/M4A header: enough for the server's format check. */

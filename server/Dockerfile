@@ -45,6 +45,10 @@ RUN set -eu; \
 
 FROM oven/bun:1.4-slim AS runtime
 ARG VERSION=dev
+# Links the GHCR package to its source repository (CI sets the same labels).
+LABEL org.opencontainers.image.source="https://github.com/christopherklint97/springbud" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.title="springbud"
 WORKDIR /app
 # Two users: the server runs as "bun"; the agent CLIs run as "agent" (via sudo, which only lets
 # bun switch to agent), so an agent cannot read the server's secrets or database, and the
