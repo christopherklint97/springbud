@@ -6,7 +6,10 @@ import {
 	AppError,
 	type AppGateway,
 	type ConnectResult,
+	type FlowOutcome,
 	flowCookieName,
+	RETURN_MODES,
+	type ReturnMode,
 } from "../apps/gateway.ts";
 import {
 	authenticate,
@@ -51,6 +54,14 @@ import {
 	UserError,
 	userView,
 } from "../users/store.ts";
+import {
+	confirmPage,
+	donePage,
+	failPage,
+	PAGE_CSS,
+	type PageLang,
+	pageLang,
+} from "./oauth-pages.ts";
 import { RateLimiter } from "./ratelimit.ts";
 
 export type AppDeps = {
@@ -292,8 +303,9 @@ export function createApp(d: AppDeps) {
 	}
 
 	/**
-	 * The answer to an add or connect. An OAuth sign-in sets a cookie on this browser: the callback
-	 * only completes in the browser that started it.
+	 * The answer to an add or connect. A web OAuth sign-in sets a cookie on this browser: a callback
+	 * that brings it back completes at once; one without it asks for a confirmation first. `flow`
+	 * is what the device polls (GET /v1/oauth/flows/:id) until the sign-in is done.
 	 */
 	function connectResponse(res: ConnectResult, status: number): Response {
 		const headers: Record<string, string> = {};
@@ -303,7 +315,7 @@ export function createApp(d: AppDeps) {
 				`${res.cookie.name}=${res.cookie.value}; Path=/oauth/callback; Max-Age=${res.cookie.maxAgeSeconds}; HttpOnly; SameSite=Lax${secure}`;
 		}
 		return json(
-			{ app: res.app, authorizeUrl: res.authorizeUrl },
+			{ app: res.app, authorizeUrl: res.authorizeUrl, flow: res.flow ?? null },
 			status,
 			headers,
 		);
@@ -326,7 +338,13 @@ export function createApp(d: AppDeps) {
 				"Connected apps are off: set SECRETS_KEY on the server.",
 			);
 		const apps = gateway.forUser(user.id);
-		const binding = { deviceId: device.id };
+		/** Who a sign-in is bound to, and (native apps) where it reports back to. */
+		const bindingOf = (body: Record<string, unknown>) => {
+			const mode = body.returnMode ?? "web";
+			if (!RETURN_MODES.includes(mode as ReturnMode))
+				throw new AppError('returnMode: "web" or "native"');
+			return { deviceId: device.id, returnMode: mode as ReturnMode };
+		};
 		try {
 			if (path === "/v1/apps" && req.method === "GET")
 				return json({
@@ -348,7 +366,7 @@ export function createApp(d: AppDeps) {
 						name: str(body.name),
 						token: str(body.token),
 					},
-					binding,
+					bindingOf(body),
 				);
 				return connectResponse(res, 201);
 			}
@@ -378,7 +396,7 @@ export function createApp(d: AppDeps) {
 					await apps.connect(
 						id,
 						typeof body.token === "string" ? body.token : undefined,
-						binding,
+						bindingOf(body),
 					),
 					200,
 				);
@@ -571,39 +589,129 @@ export function createApp(d: AppDeps) {
 		return null;
 	}
 
+	const clearFlowCookie = (name: string) =>
+		`${name}=; Path=/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax`;
+
+	/**
+	 * Turns a sign-in's outcome into a page or redirect. Native sign-ins go back to the configured
+	 * return URL (flow id and status only). Web sign-ins that came back to the starting browser
+	 * return to the web UI as before; the others get a page that says how it ended.
+	 */
+	function flowAnswer(
+		out: FlowOutcome,
+		lang: PageLang,
+		o: { inBrowser: boolean; redirectStatus: 302 | 303; cookie?: string },
+	): Response {
+		const gateway = d.apps as AppGateway;
+		const extra: Record<string, string> = o.cookie
+			? { "Set-Cookie": clearFlowCookie(o.cookie) }
+			: {};
+		const redirect = (location: string) =>
+			new Response(null, {
+				status: o.redirectStatus,
+				headers: { Location: location, "Cache-Control": "no-store", ...extra },
+			});
+		const withExtra = (res: Response) => {
+			for (const [k, v] of Object.entries(extra)) res.headers.set(k, v);
+			return res;
+		};
+		if (out.kind === "confirm")
+			return withExtra(
+				confirmPage(lang, {
+					flowId: out.flow.id,
+					token: out.token,
+					appName: out.appName,
+					userName: out.userName,
+					deviceName: out.deviceName,
+					matchCode: out.matchCode,
+					formTargets:
+						out.flow.returnMode === "native" ? [gateway.returnSource] : [],
+				}),
+			);
+		// A wrong confirmation token is not an answer from the app's side: no redirect.
+		const native =
+			out.flow?.returnMode === "native" &&
+			!(out.kind === "failed" && out.reason === "token");
+		if (native && out.flow)
+			return redirect(
+				gateway.returnUrl(
+					out.flow.id,
+					out.kind === "connected" ? "connected" : "failed",
+				),
+			);
+		if (o.inBrowser) {
+			const app = out.flow?.appId;
+			const result =
+				out.kind === "connected"
+					? "connected"
+					: out.reason === "denied"
+						? "denied"
+						: "error";
+			const params = new URLSearchParams(
+				app && result !== "error" ? { app, result } : { result },
+			);
+			return redirect(`/?${params}#connections`);
+		}
+		if (out.kind === "connected")
+			return withExtra(donePage(lang, out.flow.appName));
+		return withExtra(failPage(lang, out.reason));
+	}
+
 	/**
 	 * The OAuth redirect back from an app's provider. Bound to the flow by its state, and to the
-	 * browser (cookie), device and user that started it.
+	 * device and user that started it; the starting browser (cookie) completes at once, any other
+	 * browser context gets a confirmation page first (see AppGateway.callback).
 	 */
 	async function oauthCallback(ctx: Ctx): Promise<Response> {
 		const q = ctx.url.searchParams;
+		const lang = pageLang(ctx.req.headers.get("accept-language"));
 		const state = q.get("state") ?? "";
 		if (!d.apps?.enabled || !state || state.length > 200)
-			return problem(400, "bad_request", "This is not a valid sign-in reply.");
+			return failPage(lang, "unknown");
 		const name = flowCookieName(state);
 		const browser = cookie(ctx.req, name);
-		const back = (app: string | null, result: string) =>
-			new Response(null, {
-				status: 302,
-				headers: {
-					Location: `/?${new URLSearchParams({ ...(app ? { app } : {}), result })}#connections`,
-					"Cache-Control": "no-store",
-					// The flow is over either way.
-					"Set-Cookie": `${name}=; Path=/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax`,
-				},
-			});
 		const error = q.get("error");
-		if (error) return back(d.apps.failOAuth(state, error, browser), "denied");
-		const code = q.get("code") ?? "";
-		if (!code || code.length > 4096)
-			return problem(400, "bad_request", "This is not a valid sign-in reply.");
-		try {
-			const app = await d.apps.completeOAuth(state, code, browser);
-			return back(app.id, "connected");
-		} catch (err) {
-			if (err instanceof AppError) return back(null, "error");
-			throw err;
-		}
+		const code = q.get("code");
+		if (error === null && (!code || code.length > 4096))
+			return failPage(lang, "unknown");
+		const out = await d.apps.callback({
+			state,
+			code,
+			error: error === null ? null : error.slice(0, 200),
+			browser,
+		});
+		return flowAnswer(out, lang, {
+			inBrowser: browser !== null,
+			redirectStatus: 302,
+			cookie: name,
+		});
+	}
+
+	/** The confirmation page's POST (a form: flow id, one-time token, connect or cancel). */
+	async function oauthConfirm(ctx: Ctx): Promise<Response> {
+		const lang = pageLang(ctx.req.headers.get("accept-language"));
+		if (!d.apps?.enabled) return failPage(lang, "unknown");
+		// Only this site's own page posts here. Browsers send "null" under Referrer-Policy:
+		// no-referrer; anything else from another origin is refused.
+		const origin = ctx.req.headers.get("origin");
+		if (
+			origin &&
+			origin !== "null" &&
+			origin !== new URL(d.env.PUBLIC_URL).origin
+		)
+			return failPage(lang, "token");
+		const type = ctx.req.headers.get("content-type") ?? "";
+		if (!type.startsWith("application/x-www-form-urlencoded"))
+			return failPage(lang, "token");
+		const text = await ctx.req.text();
+		if (text.length > 2048) return failPage(lang, "token");
+		const form = new URLSearchParams(text);
+		const out = await d.apps.confirm({
+			flowId: (form.get("flow") ?? "").slice(0, 200),
+			token: (form.get("token") ?? "").slice(0, 200),
+			cancel: form.get("action") === "cancel",
+		});
+		return flowAnswer(out, lang, { inBrowser: false, redirectStatus: 303 });
 	}
 
 	async function pair(ctx: Ctx): Promise<Response> {
@@ -953,6 +1061,15 @@ export function createApp(d: AppDeps) {
 		if (path === "/v1/pair" && method === "POST") return pair(ctx);
 		if (path === "/oauth/callback" && method === "GET")
 			return oauthCallback(ctx);
+		if (path === "/oauth/confirm" && method === "POST")
+			return oauthConfirm(ctx);
+		if (path === "/oauth/page.css" && method === "GET")
+			return new Response(PAGE_CSS, {
+				headers: {
+					"Content-Type": "text/css; charset=utf-8",
+					"Cache-Control": "public, max-age=3600",
+				},
+			});
 
 		if (path.startsWith("/v1/")) {
 			const session = requireSession(ctx);
@@ -988,6 +1105,19 @@ export function createApp(d: AppDeps) {
 			if (appRes) return appRes;
 			if (path === "/v1/events" && method === "GET")
 				return events(ctx, session);
+			const fm = path.match(/^\/v1\/oauth\/flows\/([A-Za-z0-9_-]{1,64})$/);
+			if (fm && method === "GET") {
+				// Only the device that started the sign-in sees it; anyone else gets a 404.
+				const flow = d.apps?.enabled
+					? d.apps.flowStatus(fm[1] as string, {
+							userId: user.id,
+							deviceId: device.id,
+						})
+					: null;
+				return flow
+					? json({ flow })
+					: problem(404, "not_found", "No such sign-in.");
+			}
 
 			if (path === "/v1/notes" && method === "POST")
 				return createNote(ctx, session);
@@ -1147,8 +1277,11 @@ export function createApp(d: AppDeps) {
 				});
 				res = problem(500, "internal", "Something went wrong.");
 			}
-			for (const [k, v] of Object.entries(SECURITY_HEADERS))
+			for (const [k, v] of Object.entries(SECURITY_HEADERS)) {
+				// The sign-in pages bring their own (stricter: no script) CSP.
+				if (k === "Content-Security-Policy" && res.headers.has(k)) continue;
 				res.headers.set(k, v);
+			}
 			if (d.env.PUBLIC_URL.startsWith("https://")) {
 				res.headers.set("Strict-Transport-Security", "max-age=31536000");
 			}

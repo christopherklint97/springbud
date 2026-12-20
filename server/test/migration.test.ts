@@ -9,6 +9,14 @@ import { getUser } from "../src/users/store.ts";
 import { tempDir } from "./helpers.ts";
 
 const T0 = Date.parse("2026-12-01T10:00:00Z");
+/** The newest migration's number: later migrations keep these upgrade tests valid. */
+const LATEST = Number(
+	readdirSync(join(import.meta.dir, "..", "migrations"))
+		.filter((f) => /^\d{3}_.+\.sql$/.test(f))
+		.sort()
+		.at(-1)
+		?.slice(0, 3),
+);
 const ADMIN_TOKEN = `sb_${"a".repeat(43)}`;
 const PHONE_TOKEN = `sb_${"b".repeat(43)}`;
 
@@ -85,7 +93,7 @@ describe("migration to users (004)", () => {
 		expect(
 			(db.query("PRAGMA user_version").get() as { user_version: number })
 				.user_version,
-		).toBe(5);
+		).toBe(LATEST);
 
 		const owner = getUser(db, 1);
 		expect(owner).toMatchObject({ id: 1, is_admin: 1, unix_uid: 20001 });
@@ -197,7 +205,9 @@ describe("idempotency keys per user (005)", () => {
 		old.close();
 
 		const db = openDb(path);
-		expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+		expect(db.query("PRAGMA user_version").get()).toEqual({
+			user_version: LATEST,
+		});
 		expect(db.query("SELECT COUNT(*) AS n FROM notes").get()).toEqual({
 			n: 2,
 		});
@@ -215,5 +225,36 @@ describe("idempotency keys per user (005)", () => {
 			{ push_token: null },
 		]);
 		db.close();
+	});
+});
+
+describe("migration to confirmable sign-ins (006)", () => {
+	test("a sign-in in progress keeps working as a pending web sign-in", () => {
+		const db = new Database(":memory:", { strict: true });
+		db.exec("PRAGMA foreign_keys = ON");
+		expect(migrate(db, 5)).toBe(5);
+		// 004 creates user 1.
+		db.query(
+			"INSERT INTO apps (user_id, id, name, url, auth, status, created_at, updated_at) VALUES (1, 'familjen', 'Familjen', 'https://mcp.example/mcp', 'oauth', 'pending', ?, ?)",
+		).run(T0, T0);
+		db.query(
+			"INSERT INTO oauth_flows (state_hash, user_id, app_id, device_id, browser_hash, verifier_enc, created_at, expires_at) VALUES ('s', 1, 'familjen', 'd', 'b', 'v', ?, ?)",
+		).run(T0, T0 + 600_000);
+		migrate(db);
+		expect(
+			db
+				.query(
+					"SELECT flow_id, status, return_mode, match_code, confirm_hash, code_enc, error FROM oauth_flows",
+				)
+				.get(),
+		).toEqual({
+			flow_id: null,
+			status: "pending",
+			return_mode: "web",
+			match_code: null,
+			confirm_hash: null,
+			code_enc: null,
+			error: null,
+		});
 	});
 });

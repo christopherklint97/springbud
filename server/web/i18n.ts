@@ -82,6 +82,11 @@ const en = {
 	appConnected: "App connected.",
 	appDenied: "Sign-in was cancelled.",
 	appConnectFailed: "Could not connect the app.",
+	appFinishSignIn:
+		"Finish signing in in the window that opened, then return here.",
+	appCheckCode:
+		"Check that the sign-in page shows this code, then tap Connect there:",
+	appStopWaiting: "Stop waiting",
 	appToken: "Or paste an access token",
 	appTokenPlaceholder: "Token",
 	appUseToken: "Use token",
@@ -232,6 +237,11 @@ const sv: typeof en = {
 	appConnected: "Appen är kopplad.",
 	appDenied: "Inloggningen avbröts.",
 	appConnectFailed: "Kunde inte koppla appen.",
+	appFinishSignIn:
+		"Slutför inloggningen i fönstret som öppnades och kom sedan tillbaka hit.",
+	appCheckCode:
+		"Kontrollera att inloggningssidan visar den här koden och tryck sedan på Koppla där:",
+	appStopWaiting: "Sluta vänta",
 	appToken: "Eller klistra in en åtkomstnyckel",
 	appTokenPlaceholder: "Nyckel",
 	appUseToken: "Använd nyckeln",

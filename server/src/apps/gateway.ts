@@ -5,7 +5,8 @@
 //
 // Everything is per user: apps are keyed by (user_id, id), every query here filters on the user,
 // tokens are sealed bound to the user, an agent run's proxy token reaches only its own user's
-// apps, and an OAuth sign-in is bound to the user, device and browser that started it.
+// apps, and an OAuth sign-in is bound to the user and device that started it (and, on the web, to
+// its browser; a callback in another browser context needs an explicit confirmation).
 import type { Database } from "bun:sqlite";
 import { sha256 } from "../auth/tokens.ts";
 import { log } from "../log.ts";
@@ -135,6 +136,8 @@ export type GatewayOptions = {
 	source?: Record<string, string | undefined>;
 	fetch?: FetchLike;
 	allowHttp?: boolean;
+	/** Where native sign-ins return to (fixed; never taken from a request). */
+	appReturnUrl?: string;
 	now?: () => number;
 };
 
@@ -148,6 +151,10 @@ export class AppError extends Error {
 }
 
 const FLOW_TTL_MS = 10 * 60_000;
+/** How long the confirmation page stays valid after the provider's redirect. */
+const CONFIRM_TTL_MS = 5 * 60_000;
+/** Finished sign-ins stay this long so the starting device can read how they ended. */
+const FLOW_KEEP_MS = 60 * 60_000;
 const MAX_ROUTER_TOOLS = 64;
 const MAX_BLOCKED_PER_RUN = 5;
 const MAX_CALLS_PER_RUN = 100;
@@ -201,21 +208,113 @@ export type RunHandle = {
 	close: () => PendingCall[];
 };
 
-/** Who starts a sign-in: the callback only completes in the same browser, for the same user. */
-export type FlowBinding = { deviceId: string };
+/** How a sign-in reports back when it is done: to the web UI, or to the native app's return URL. */
+export type ReturnMode = "web" | "native";
+export const RETURN_MODES: readonly ReturnMode[] = ["web", "native"];
+
+/** The default return URL of the native app (ASWebAuthenticationSession with scheme "springbud"). */
+export const DEFAULT_APP_RETURN_URL = "springbud://oauth-complete";
+
+/**
+ * Who starts a sign-in: the flow is bound to this device (and its user). Web sign-ins also bind
+ * the browser (a cookie); native ones report back to the configured return URL.
+ */
+export type FlowBinding = { deviceId: string; returnMode?: ReturnMode };
 
 /** A cookie the browser that started a sign-in must send back to the callback. */
 export type FlowCookie = { name: string; value: string; maxAgeSeconds: number };
+
+/** The public side of a sign-in in progress: the starting device polls its status by id. */
+export type FlowStart = {
+	id: string;
+	returnMode: ReturnMode;
+	expiresAt: string;
+};
 
 export type ConnectResult = {
 	app: AppView;
 	authorizeUrl: string | null;
 	cookie?: FlowCookie;
+	flow?: FlowStart;
+};
+
+/** A sign-in's status, as the device that started it sees it. */
+export type FlowStatusView = {
+	id: string;
+	app: string;
+	status: "pending" | "needs_confirmation" | "connected" | "failed";
+	/** Shown on the confirmation page too, when the callback landed in another browser. */
+	matchCode?: string;
+	error?: FlowFailure;
+	expiresAt: string;
+};
+
+/** Why a sign-in did not complete. */
+export type FlowFailure =
+	| "unknown"
+	| "used"
+	| "expired"
+	| "browser"
+	| "device"
+	| "denied"
+	| "cancelled"
+	| "token"
+	| "exchange";
+
+/** What the callback or the confirmation did; the HTTP layer turns it into a page or redirect. */
+export type FlowOutcome =
+	| { kind: "connected"; flow: FlowRef; app: AppView }
+	| {
+			kind: "confirm";
+			flow: FlowRef;
+			/** One-time token the confirmation POST must carry; never stored in the clear. */
+			token: string;
+			appName: string;
+			userName: string;
+			deviceName: string;
+			matchCode: string;
+	  }
+	| { kind: "failed"; flow: FlowRef | null; reason: FlowFailure };
+
+export type FlowRef = {
+	id: string;
+	appId: string;
+	appName: string;
+	returnMode: ReturnMode;
+};
+
+type FlowRow = {
+	state_hash: string;
+	flow_id: string | null;
+	user_id: number;
+	app_id: string;
+	device_id: string;
+	browser_hash: string;
+	verifier_enc: string;
+	created_at: number;
+	expires_at: number;
+	status: "pending" | "claimed" | "confirm" | "connected" | "failed";
+	return_mode: ReturnMode;
+	match_code: string | null;
+	confirm_hash: string | null;
+	code_enc: string | null;
+	error: string | null;
 };
 
 /** The cookie name of one sign-in: from its state, so parallel sign-ins do not clash. */
 export function flowCookieName(state: string): string {
 	return `sb_oauth_${sha256(state).slice(0, 16)}`;
+}
+
+/** No 0/O, 1/I/L, so it reads the same on both screens. */
+const MATCH_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/** A short code both the starting device and the confirmation page show. */
+export function matchCode(): string {
+	const bytes = crypto.getRandomValues(new Uint8Array(4));
+	return [...bytes]
+		.map((b) => MATCH_ALPHABET[b % MATCH_ALPHABET.length])
+		.join("");
 }
 
 export class AppGateway {
@@ -236,6 +335,22 @@ export class AppGateway {
 
 	get redirectUri(): string {
 		return `${this.o.publicUrl}/oauth/callback`;
+	}
+
+	/** The native app's return URL for a finished sign-in: no secrets, only the flow's id. */
+	returnUrl(flowId: string, status: "connected" | "failed"): string {
+		const url = new URL(this.o.appReturnUrl || DEFAULT_APP_RETURN_URL);
+		url.searchParams.set("flow", flowId);
+		url.searchParams.set("status", status);
+		return url.toString();
+	}
+
+	/** The configured return URL's CSP source (its scheme, or its origin for http(s)). */
+	get returnSource(): string {
+		const url = new URL(this.o.appReturnUrl || DEFAULT_APP_RETURN_URL);
+		return url.protocol === "https:" || url.protocol === "http:"
+			? url.origin
+			: url.protocol;
 	}
 
 	consumers(): string[] {
@@ -609,20 +724,25 @@ export class AppGateway {
 			};
 			const state = randomState();
 			const { verifier, challenge } = pkce();
-			// The browser that starts the sign-in gets a cookie; the callback must bring it back.
+			const returnMode = binding.returnMode ?? "web";
+			// A web sign-in's browser gets a cookie; when the callback brings it back, it completes
+			// straight away. Without it (another browser context, or the native app) the callback
+			// asks for an explicit confirmation first.
 			const browser = randomState();
+			const flowId = randomState();
 			const t = this.now();
 			this.o.db
 				.query(
 					"DELETE FROM oauth_flows WHERE (user_id = ? AND app_id = ?) OR expires_at < ?",
 				)
-				.run(uid, id, t);
+				.run(uid, id, t - FLOW_KEEP_MS);
 			this.o.db
 				.query(
-					"INSERT INTO oauth_flows (state_hash, user_id, app_id, device_id, browser_hash, verifier_enc, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+					"INSERT INTO oauth_flows (state_hash, flow_id, user_id, app_id, device_id, browser_hash, verifier_enc, created_at, expires_at, status, return_mode, match_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
 				)
 				.run(
 					sha256(state),
+					flowId,
 					uid,
 					id,
 					binding.deviceId,
@@ -630,6 +750,8 @@ export class AppGateway {
 					this.box().seal(verifier, `flow:${sha256(state)}`),
 					t,
 					t + FLOW_TTL_MS,
+					returnMode,
+					matchCode(),
 				);
 			this.patch(uid, id, {
 				auth: "oauth",
@@ -651,10 +773,19 @@ export class AppGateway {
 			return {
 				app: this.view(this.row(uid, id) as AppRow),
 				authorizeUrl: url,
-				cookie: {
-					name: flowCookieName(state),
-					value: browser,
-					maxAgeSeconds: FLOW_TTL_MS / 1000,
+				...(returnMode === "web"
+					? {
+							cookie: {
+								name: flowCookieName(state),
+								value: browser,
+								maxAgeSeconds: FLOW_TTL_MS / 1000,
+							},
+						}
+					: {}),
+				flow: {
+					id: flowId,
+					returnMode,
+					expiresAt: new Date(t + FLOW_TTL_MS).toISOString(),
 				},
 			};
 		} catch (err) {
@@ -677,54 +808,206 @@ export class AppGateway {
 		throw new AppError(message, 502);
 	}
 
+	// --- sign-in flows ----------------------------------------------------------------------
+
+	private flowRef(flow: FlowRow): FlowRef {
+		return {
+			id: flow.flow_id ?? "",
+			appId: flow.app_id,
+			appName: this.row(flow.user_id, flow.app_id)?.name ?? flow.app_id,
+			returnMode: flow.return_mode === "native" ? "native" : "web",
+		};
+	}
+
+	/** Ends a flow for good: the code it held (if any) is dropped. */
+	private endFlow(
+		hash: string,
+		status: "connected" | "failed",
+		reason: FlowFailure | null = null,
+	): void {
+		this.o.db
+			.query(
+				"UPDATE oauth_flows SET status = ?, error = ?, code_enc = NULL, confirm_hash = NULL WHERE state_hash = ?",
+			)
+			.run(status, reason, hash);
+	}
+
+	/** Moves a flow from one status to the next; false when someone else got there first. */
+	private claim(hash: string, from: FlowRow["status"]): boolean {
+		return (
+			this.o.db
+				.query(
+					"UPDATE oauth_flows SET status = 'claimed' WHERE state_hash = ? AND status = ?",
+				)
+				.run(hash, from).changes === 1
+		);
+	}
+
+	/** The device that started the flow is still paired, and its user still enabled. */
+	private starter(flow: FlowRow): { user: string; device: string } | null {
+		return this.o.db
+			.query(
+				"SELECT u.name AS user, d.name AS device FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ? AND d.user_id = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL",
+			)
+			.get(flow.device_id, flow.user_id) as {
+			user: string;
+			device: string;
+		} | null;
+	}
+
 	/**
-	 * The OAuth callback: exchanges the code (PKCE) and finishes connecting. The flow must still
-	 * be pending, its browser cookie must match, and the device that started it must still be an
-	 * active device of the same user; otherwise nothing is stored.
+	 * The OAuth redirect back from the provider. The state must belong to a pending flow (single
+	 * use, 10 minutes) whose device is still an active device of the same user.
+	 *
+	 * - The starting browser's cookie: the code is exchanged and the app connected straight away.
+	 * - A wrong cookie: refused, and the flow is over.
+	 * - No cookie (a home-screen web app's separate browser, the native app, or a forwarded link):
+	 *   nothing is exchanged yet. The code is held encrypted and the caller shows a confirmation
+	 *   page naming the app and the Springbud user, with a one-time token for the POST.
 	 */
-	async completeOAuth(
-		state: string,
-		code: string,
-		browser: string | null,
-	): Promise<AppView & { userId: number }> {
-		const hash = sha256(state);
+	async callback(p: {
+		state: string;
+		code: string | null;
+		error: string | null;
+		browser: string | null;
+	}): Promise<FlowOutcome> {
+		const hash = sha256(p.state);
 		const flow = this.o.db
 			.query("SELECT * FROM oauth_flows WHERE state_hash = ?")
-			.get(hash) as {
-			user_id: number;
-			app_id: string;
-			device_id: string;
-			browser_hash: string;
-			verifier_enc: string;
-			expires_at: number;
-		} | null;
-		// Single use: the flow is gone whatever happens next.
-		this.o.db.query("DELETE FROM oauth_flows WHERE state_hash = ?").run(hash);
-		if (!flow || flow.expires_at < this.now())
-			throw new AppError("This sign-in link expired. Start again.");
-		if (!browser || sha256(browser) !== flow.browser_hash) {
+			.get(hash) as FlowRow | null;
+		if (!flow) return { kind: "failed", flow: null, reason: "unknown" };
+		const ref = this.flowRef(flow);
+		const fail = (reason: FlowFailure): FlowOutcome => ({
+			kind: "failed",
+			flow: ref,
+			reason,
+		});
+		if (p.browser !== null && sha256(p.browser) !== flow.browser_hash) {
 			log.warn("oauth callback from another browser", {
 				app: flow.app_id,
 				user: flow.user_id,
 			});
-			throw new AppError(
-				"Finish the sign-in in the browser that started it.",
-				403,
-			);
+			if (this.claim(hash, "pending")) this.endFlow(hash, "failed", "browser");
+			return fail("browser");
 		}
-		const device = this.o.db
+		if (flow.status !== "pending") return fail("used");
+		if (flow.expires_at < this.now()) {
+			if (this.claim(hash, "pending")) this.endFlow(hash, "failed", "expired");
+			return fail("expired");
+		}
+		// Single use: from here on no other request can act on this state.
+		if (!this.claim(hash, "pending")) return fail("used");
+		if (p.error !== null) {
+			this.endFlow(hash, "failed", "denied");
+			// Only the starting browser marks the app itself as failed.
+			const row = this.row(flow.user_id, flow.app_id);
+			if (p.browser !== null && row && row.status !== "connected")
+				this.patch(row.user_id, row.id, {
+					status: "error",
+					error: `Sign-in was not completed (${p.error.replace(/[^\w.-]/g, "").slice(0, 40)}).`,
+				});
+			return fail("denied");
+		}
+		const starter = this.starter(flow);
+		if (!starter) {
+			this.endFlow(hash, "failed", "device");
+			return fail("device");
+		}
+		if (p.browser !== null) return this.exchange(flow, p.code ?? "");
+		const token = randomState();
+		this.o.db
 			.query(
-				"SELECT d.id FROM devices d JOIN users u ON u.id = d.user_id WHERE d.id = ? AND d.user_id = ? AND d.revoked_at IS NULL AND u.disabled_at IS NULL",
+				"UPDATE oauth_flows SET status = 'confirm', confirm_hash = ?, code_enc = ?, expires_at = ? WHERE state_hash = ?",
 			)
-			.get(flow.device_id, flow.user_id);
-		if (!device)
-			throw new AppError("The device that started this sign-in is gone.", 403);
+			.run(
+				sha256(token),
+				this.box().seal(p.code ?? "", `code:${hash}`),
+				this.now() + CONFIRM_TTL_MS,
+				hash,
+			);
+		log.info("oauth callback needs confirmation", {
+			app: flow.app_id,
+			user: flow.user_id,
+		});
+		return {
+			kind: "confirm",
+			flow: ref,
+			token,
+			appName: ref.appName,
+			userName: starter.user,
+			deviceName: starter.device,
+			matchCode: flow.match_code ?? "",
+		};
+	}
+
+	/**
+	 * The confirmation page's POST: its one-time token must match this flow's. Then the held code
+	 * is exchanged (once) and the app connected to the user who started the sign-in — never to
+	 * anyone else, whoever's browser this is.
+	 */
+	async confirm(p: {
+		flowId: string;
+		token: string;
+		cancel?: boolean;
+	}): Promise<FlowOutcome> {
+		const flow = p.flowId
+			? (this.o.db
+					.query("SELECT * FROM oauth_flows WHERE flow_id = ?")
+					.get(p.flowId) as FlowRow | null)
+			: null;
+		if (!flow) return { kind: "failed", flow: null, reason: "unknown" };
+		const ref = this.flowRef(flow);
+		const fail = (reason: FlowFailure): FlowOutcome => ({
+			kind: "failed",
+			flow: ref,
+			reason,
+		});
+		if (flow.status !== "confirm" || !flow.confirm_hash)
+			return fail(flow.status === "pending" ? "token" : "used");
+		// A wrong token leaves the flow alone: its id is not a secret, the token is.
+		if (!p.token || sha256(p.token) !== flow.confirm_hash) {
+			log.warn("oauth confirmation with a wrong token", {
+				app: flow.app_id,
+				user: flow.user_id,
+			});
+			return fail("token");
+		}
+		const hash = flow.state_hash;
+		if (!this.claim(hash, "confirm")) return fail("used");
+		if (flow.expires_at < this.now()) {
+			this.endFlow(hash, "failed", "expired");
+			return fail("expired");
+		}
+		if (p.cancel) {
+			this.endFlow(hash, "failed", "cancelled");
+			return fail("cancelled");
+		}
+		if (!this.starter(flow)) {
+			this.endFlow(hash, "failed", "device");
+			return fail("device");
+		}
+		let code: string;
+		try {
+			code = this.box().open(flow.code_enc ?? "", `code:${hash}`);
+		} catch {
+			this.endFlow(hash, "failed", "exchange");
+			return fail("exchange");
+		}
+		return this.exchange(flow, code);
+	}
+
+	/** Exchanges the code (PKCE) and finishes connecting; the flow ends either way. */
+	private async exchange(flow: FlowRow, code: string): Promise<FlowOutcome> {
+		const hash = flow.state_hash;
+		const ref = this.flowRef(flow);
 		const uid = flow.user_id;
 		const row = this.row(uid, flow.app_id);
-		if (!row?.auth_meta) throw new AppError("The app is gone.", 404);
+		const client = row?.auth_meta ? this.client(row) : null;
+		if (!row?.auth_meta || !client || !code || code.length > 4096) {
+			this.endFlow(hash, "failed", "exchange");
+			return { kind: "failed", flow: ref, reason: "exchange" };
+		}
 		const meta = JSON.parse(row.auth_meta) as AuthMeta;
-		const client = this.client(row);
-		if (!client) throw new AppError("The app has no OAuth client.");
 		try {
 			const tokens = await exchangeCode({
 				meta: meta.authServer,
@@ -737,37 +1020,59 @@ export class AppGateway {
 				now: this.now(),
 			});
 			this.saveTokens(uid, row.id, tokens);
+			const app = await this.finishConnect(uid, row.id);
+			this.endFlow(hash, "connected");
+			return { kind: "connected", flow: ref, app };
 		} catch (err) {
-			this.failConnect(uid, row.id, err);
+			this.endFlow(hash, "failed", "exchange");
+			try {
+				this.failConnect(uid, row.id, err);
+			} catch {}
+			return { kind: "failed", flow: ref, reason: "exchange" };
 		}
-		return { ...(await this.finishConnect(uid, row.id)), userId: uid };
 	}
 
-	/** The provider sent the user back with an error (only the starting browser counts). */
-	failOAuth(
-		state: string,
-		error: string,
-		browser: string | null,
-	): string | null {
-		const hash = sha256(state);
+	/** A sign-in's status, for the device that started it only (null for anyone else). */
+	flowStatus(
+		flowId: string,
+		who: { userId: number; deviceId: string },
+	): FlowStatusView | null {
 		const flow = this.o.db
 			.query(
-				"SELECT user_id, app_id, browser_hash FROM oauth_flows WHERE state_hash = ?",
+				"SELECT * FROM oauth_flows WHERE flow_id = ? AND user_id = ? AND device_id = ?",
 			)
-			.get(hash) as {
-			user_id: number;
-			app_id: string;
-			browser_hash: string;
-		} | null;
-		if (!flow || !browser || sha256(browser) !== flow.browser_hash) return null;
-		this.o.db.query("DELETE FROM oauth_flows WHERE state_hash = ?").run(hash);
-		const row = this.row(flow.user_id, flow.app_id);
-		if (row && row.status !== "connected")
-			this.patch(row.user_id, row.id, {
-				status: "error",
-				error: `Sign-in was not completed (${error.replace(/[^\w.-]/g, "").slice(0, 40)}).`,
-			});
-		return flow.app_id;
+			.get(flowId, who.userId, who.deviceId) as FlowRow | null;
+		if (!flow?.flow_id) return null;
+		const base = {
+			id: flow.flow_id,
+			app: flow.app_id,
+			expiresAt: new Date(flow.expires_at).toISOString(),
+		};
+		const expired = flow.expires_at < this.now();
+		switch (flow.status) {
+			case "connected":
+				return { ...base, status: "connected" };
+			case "failed":
+				return {
+					...base,
+					status: "failed",
+					error: (flow.error as FlowFailure | null) ?? "exchange",
+				};
+			case "confirm":
+				return expired
+					? { ...base, status: "failed", error: "expired" }
+					: {
+							...base,
+							status: "needs_confirmation",
+							matchCode: flow.match_code ?? "",
+						};
+			case "claimed":
+				return { ...base, status: "pending" };
+			default:
+				return expired
+					? { ...base, status: "failed", error: "expired" }
+					: { ...base, status: "pending" };
+		}
 	}
 
 	private async finishConnect(uid: number, id: string): Promise<AppView> {

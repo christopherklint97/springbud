@@ -117,6 +117,30 @@ const bool = (d: boolean) =>
 			v === undefined || v === "" ? d : ["1", "true", "yes"].includes(v),
 		);
 
+/** A fixed return URL for native sign-ins: an app scheme or https, nothing that runs or embeds. */
+function validReturnUrl(value: string): boolean {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		return false;
+	}
+	if (url.search || url.hash || url.username || url.password) return false;
+	if (url.protocol === "https:") return true;
+	return (
+		/^[a-z][a-z0-9+.-]*:$/.test(url.protocol) &&
+		![
+			"http:",
+			"javascript:",
+			"data:",
+			"file:",
+			"blob:",
+			"vbscript:",
+			"about:",
+		].includes(url.protocol)
+	);
+}
+
 const envSchema = z.object({
 	HOST: z.string().default("127.0.0.1"),
 	PORT: z.coerce.number().int().default(3310),
@@ -202,6 +226,17 @@ const envSchema = z.object({
 	APPS_PROXY_PORT: z.coerce.number().int().min(1).max(65535).default(3311),
 	/** Allow http:// app URLs (local development and tests only). */
 	APPS_ALLOW_HTTP: bool(false),
+	/**
+	 * Where an app sign-in started by the native app returns to when it is done (with
+	 * `?flow=<id>&status=connected|failed`). Only this value is ever used, never one from a request.
+	 */
+	APP_RETURN_URL: z
+		.string()
+		.default("springbud://oauth-complete")
+		.refine(validReturnUrl, {
+			message:
+				"a URL such as springbud://oauth-complete or https://…, without query, fragment or credentials",
+		}),
 });
 
 export type Env = z.infer<typeof envSchema> & {

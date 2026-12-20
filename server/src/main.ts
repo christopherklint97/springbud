@@ -72,6 +72,7 @@ const apps = new AppGateway({
 	proxyUrl: `http://${proxyHost}:${env.APPS_PROXY_PORT}/mcp`,
 	source: process.env,
 	allowHttp: env.APPS_ALLOW_HTTP,
+	appReturnUrl: env.APP_RETURN_URL,
 });
 apps.resealLegacy();
 const pipeline = new Pipeline({

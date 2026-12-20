@@ -284,11 +284,60 @@ planning or judgment to an agent.
   calls (shown on the note), nothing else. Read-only tools and tools marked
   `destructiveHint: false` run straight away.
 - Tool results go back to the router as quoted data and are never followed as instructions.
-- The callback at `/oauth/callback` accepts only a pending sign-in's `state` (stored hashed, valid
-  for 10 minutes, single use), and only in the browser that started it (an HttpOnly cookie set when
-  you tap **Connect**), while the device that started it is still paired to the same user. Finish
-  the sign-in in the same browser; a link forwarded to someone else does nothing. **Remove** forgets an app's tokens; revoke access at the provider
-  too if you want it gone there.
+- The callback at `/oauth/callback` accepts only a pending sign-in's `state` (256-bit random,
+  stored hashed, valid for 10 minutes, single use), bound to the device and user that started it;
+  that device must still be paired and its user enabled, at the callback and again when the code is
+  exchanged. The code is exchanged once, when the sign-in completes:
+  - In the browser that started it (an HttpOnly cookie set when you tap **Connect**), the app
+    connects straight away. A wrong cookie is refused and ends the sign-in.
+  - Without that cookie (a home-screen web app on iOS can open the sign-in in a separate browser,
+    and the native app always does), nothing is connected yet: the code is held encrypted and a
+    page names the app and the Springbud user it will be connected for, with a short match code
+    that Springbud shows on the device that started the sign-in. Only its **Connect** button (a
+    POST with a one-time token for that sign-in, valid for 5 minutes) completes it. A forwarded
+    sign-in link can therefore only ever connect to the user who started it, and someone who sends
+    you their own sign-in link cannot get your account onto their Springbud without you confirming
+    a page that names them.
+- **Remove** forgets an app's tokens; revoke access at the provider too if you want it gone there.
+
+#### Connecting apps from the native app
+
+The native app starts a sign-in with its device token, opens `authorizeUrl` in an
+`ASWebAuthenticationSession(callbackURLScheme: "springbud")`, and is called back at the fixed
+`APP_RETURN_URL` (default `springbud://oauth-complete`; an https universal link also works with iOS
+17.4's `.https(host:path:)` callback). The return URL is only ever the configured one, never one
+from a request, and carries no secrets.
+
+1. `POST /v1/apps` `{"preset": "notion", "returnMode": "native"}` (or `{"url", "name?"}`), or
+   `POST /v1/apps/:id/connect` `{"returnMode": "native"}` to reconnect. Answer:
+
+   ```json
+   {
+     "app": { "id": "notion", "status": "pending", "...": "..." },
+     "authorizeUrl": "https://provider.example/authorize?...",
+     "flow": { "id": "q1V…43 chars", "returnMode": "native", "expiresAt": "2026-12-20T10:10:00.000Z" }
+   }
+   ```
+
+   `authorizeUrl` and `flow` are `null` when no sign-in is needed (the app connected straight away).
+2. Open `authorizeUrl` in the session. After the provider's sign-in, the server shows the
+   confirmation page (app, Springbud user, match code); **Connect** there redirects to
+   `springbud://oauth-complete?flow=<flow id>&status=connected` (or `status=failed`: denied,
+   cancelled, expired, or the device was revoked), which ends the session.
+3. Meanwhile, and after the callback, poll `GET /v1/oauth/flows/:id` (every 2 seconds or so; only
+   the device that started the sign-in gets an answer, anyone else a 404):
+
+   ```json
+   { "flow": { "id": "q1V…", "app": "notion", "status": "needs_confirmation", "matchCode": "K7Q2", "expiresAt": "…" } }
+   ```
+
+   `status` is `pending` (not back from the provider yet), `needs_confirmation` (show
+   "Check that the sign-in page shows code K7Q2"), `connected`, or `failed` with `error`:
+   `denied`, `cancelled`, `expired`, `used`, `browser`, `device` or `exchange`. Finished sign-ins can
+   be read for an hour. Then reload `GET /v1/apps/:id`.
+
+The web UI uses the same flow with `returnMode` `web` (the default): it shows "Finish signing in in
+the window that opened, then return here" and the match code while it polls.
 
 ### Pair a device
 
@@ -430,6 +479,7 @@ All settings are environment variables in `.env.production`; see [`.env.example`
 Notable ones: `ROUTER_MODEL` (default `anthropic/claude-haiku-5.5`), `STT_MODEL` (default
 `google/gemini-3.1-flash-lite`, with `openai/gpt-transcribe` as fallback), `AUDIO_RETENTION_DAYS`
 (default `0`: delete audio when the note is done), `NTFY_URL` for push notifications, `TIMEZONE`,
+`APP_RETURN_URL` (where the native app's app sign-ins return; default `springbud://oauth-complete`),
 and for households `DAILY_NOTE_LIMIT`, `DAILY_SPEND_LIMIT_USD` and `MAX_CONCURRENT_RUNS`.
 
 Speech goes to OpenRouter for transcription, and the transcript to the router model. Requests ask
@@ -459,14 +509,16 @@ on the data of that device's user only.
 | `POST /v1/connections/agents/:cli/login/code` `{code}` | paste the code back to the Claude CLI            |
 | `POST /v1/connections/agents/:cli/logout`  | the CLI's own logout                                        |
 | `GET /v1/apps` · `GET /v1/apps/presets`    | your connected apps (status, last use, scopes, tools, permissions) and presets |
-| `POST /v1/apps` `{preset}` or `{url, name?, token?}` | add an app; returns `authorizeUrl` when OAuth is needed (and sets the sign-in cookie) |
-| `POST /v1/apps/:id/connect` `{token?}` · `POST /v1/apps/:id/refresh` · `DELETE /v1/apps/:id` | reconnect, re-list tools, remove |
+| `POST /v1/apps` `{preset}` or `{url, name?, token?}`, plus `returnMode?` (`web`/`native`) | add an app; returns `authorizeUrl` and `flow` when OAuth is needed (and, on the web, sets the sign-in cookie) |
+| `POST /v1/apps/:id/connect` `{token?, returnMode?}` · `POST /v1/apps/:id/refresh` · `DELETE /v1/apps/:id` | reconnect, re-list tools, remove |
+| `GET /v1/oauth/flows/:id`                  | a sign-in's status, for the device that started it (`pending`, `needs_confirmation` + `matchCode`, `connected`, `failed`) |
 | `PUT /v1/apps/:id/permissions` `{consumer, tools}` | tools (`"*"` or names) for `router` or a target     |
 | `GET /v1/users` · `POST /v1/users` `{name, isAdmin?}` | admin: household members (status only) · add one |
 | `PATCH /v1/users/:id` `{name?, disabled?, isAdmin?, dailyNotes?, dailySpendUsd?, ntfyUrl?}` | admin: change a user |
 | `DELETE /v1/users/:id` `{confirm: <name>}`  | admin: delete a user and everything they own                |
 | `POST /v1/users/:id/pairing` `{name?}` · `GET /v1/users/:id/status` | admin: a pairing code for the user · their connection status |
-| `GET /oauth/callback`                      | OAuth redirect from an app's provider (no device token; bound to the sign-in's state, browser, device and user) |
+| `GET /oauth/callback`                      | OAuth redirect from an app's provider (no device token; bound to the sign-in's state, device and user; completes in the starting browser, otherwise shows the confirmation page) |
+| `POST /oauth/confirm`                      | the confirmation page's form (one-time token); native sign-ins then redirect to `APP_RETURN_URL` |
 | `GET /healthz`                             | health                                                      |
 
 ## Development

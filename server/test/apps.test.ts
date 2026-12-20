@@ -37,7 +37,7 @@ import {
 	CodexRunner,
 } from "../src/targets/codex.ts";
 import { agentAccount, type Launch } from "../src/targets/runner.ts";
-import { setUserDisabled } from "../src/users/store.ts";
+import { getUser, setUserDisabled, type User } from "../src/users/store.ts";
 import {
 	type Harness,
 	harness,
@@ -120,7 +120,11 @@ function appsOf(
 
 /** A harness with connected apps, whose clock the mock server shares. */
 function appHarness(
-	opts: { targets?: TargetConfig[]; source?: Record<string, string> } = {},
+	opts: {
+		targets?: TargetConfig[];
+		source?: Record<string, string>;
+		appReturnUrl?: string;
+	} = {},
 ): AppHarness {
 	const h = harness({
 		targets: opts.targets ?? [CLAUDE],
@@ -135,6 +139,7 @@ function appHarness(
 				proxyUrl: "http://127.0.0.1:3311/mcp",
 				source: opts.source ?? {},
 				allowHttp: true,
+				...(opts.appReturnUrl ? { appReturnUrl: opts.appReturnUrl } : {}),
 				now: () => clock.now,
 			}),
 	});
@@ -158,25 +163,93 @@ function flowCookie(res: Response): string {
 	return set.split(";")[0] as string;
 }
 
+type FlowStart = { id: string; returnMode: string; expiresAt: string };
+
 /** Starts an OAuth add over the API and consents at the mock provider. */
-async function startOAuth(h: Harness, m: Mock, token: string) {
+async function startOAuth(
+	h: Harness,
+	m: Mock,
+	token: string,
+	extra: Record<string, unknown> = {},
+) {
 	const add = await h.app.fetch(
 		req("/v1/apps", {
 			token,
 			method: "POST",
 			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ url: m.mcpUrl, name: "Familjen" }),
+			body: JSON.stringify({ url: m.mcpUrl, name: "Familjen", ...extra }),
 		}),
 	);
 	expect(add.status).toBe(201);
-	const { app, authorizeUrl } = (await add.json()) as {
+	const { app, authorizeUrl, flow } = (await add.json()) as {
 		app: { id: string; status: string };
 		authorizeUrl: string;
+		flow: FlowStart;
 	};
-	const cookie = flowCookie(add);
+	expect(flow.id).toMatch(/^[A-Za-z0-9_-]{43}$/);
+	const cookie = extra.returnMode === "native" ? "" : flowCookie(add);
+	if (extra.returnMode === "native")
+		expect(add.headers.get("set-cookie")).toBeNull();
 	const consent = await fetch(authorizeUrl, { redirect: "manual" });
 	const back = new URL(consent.headers.get("location") as string);
-	return { app, authorizeUrl, back, cookie };
+	return { app, authorizeUrl, back, cookie, flow };
+}
+
+/** The callback, as a browser without the starting browser's cookie (or with the given one). */
+function callback(h: Harness, back: URL, headers: Record<string, string> = {}) {
+	return h.app.fetch(
+		req(`/oauth/callback${back.search}`, {
+			headers: { "Accept-Language": "en", ...headers },
+		}),
+	);
+}
+
+/** The hidden fields of a confirmation page. */
+async function confirmForm(res: Response) {
+	expect(res.status).toBe(200);
+	expect(res.headers.get("content-type")).toContain("text/html");
+	const html = await res.text();
+	const field = (name: string) =>
+		html.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1] ?? "";
+	return { html, flow: field("flow"), token: field("token") };
+}
+
+/** The confirmation page's POST. */
+function confirmPost(
+	h: Harness,
+	fields: Record<string, string>,
+	headers: Record<string, string> = {},
+) {
+	return h.app.fetch(
+		req("/oauth/confirm", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/x-www-form-urlencoded",
+				"Accept-Language": "en",
+				Origin: "null",
+				...headers,
+			},
+			body: new URLSearchParams(fields).toString(),
+		}),
+	);
+}
+
+/** A sign-in's status, as a device sees it. */
+async function flowStatus(h: Harness, token: string, id: string) {
+	const res = await h.app.fetch(req(`/v1/oauth/flows/${id}`, { token }));
+	return {
+		status: res.status,
+		body: (res.status === 200 ? await res.json() : null) as {
+			flow: {
+				id: string;
+				app: string;
+				status: string;
+				matchCode?: string;
+				error?: string;
+				expiresAt: string;
+			};
+		} | null,
+	};
 }
 
 /** Connects the mock app through the real flow: discovery, DCR, consent (PKCE), callback. */
@@ -367,7 +440,7 @@ describe("connected apps: OAuth round trip", () => {
 		const token = h.token;
 		logged.length = 0;
 
-		const { app, back, cb } = await connectOAuth(h, m, token);
+		const { app, back, cb, cookie } = await connectOAuth(h, m, token);
 		expect(cb.status).toBe(302);
 		expect(cb.headers.get("location")).toBe(
 			`/?app=${app.id}&result=connected#connections`,
@@ -385,8 +458,14 @@ describe("connected apps: OAuth round trip", () => {
 		expect(view?.permissions).toEqual({ router: "*", claude: "*" });
 
 		// The state is single use.
-		const again = await h.app.fetch(req(`/oauth/callback${back.search}`));
-		expect(again.headers.get("location")).toBe("/?result=error#connections");
+		const again = await callback(h, back);
+		expect(again.status).toBe(410);
+		expect(await again.text()).toContain("already been used");
+		const replay = await h.app.fetch(
+			req(`/oauth/callback${back.search}`, { headers: { Cookie: cookie } }),
+		);
+		expect(replay.headers.get("location")).toBe("/?result=error#connections");
+		expect(m.accessTokens.size).toBe(1);
 
 		// Stored encrypted only.
 		const row = h.db
@@ -399,9 +478,12 @@ describe("connected apps: OAuth round trip", () => {
 		expect(row.tokens_enc.startsWith("v1:")).toBe(true);
 		expect(row.tokens_enc).not.toContain(access as string);
 		expect(row.client_enc).not.toContain("client_1");
-		expect(h.db.query("SELECT COUNT(*) AS n FROM oauth_flows").get()).toEqual({
-			n: 0,
-		});
+		// The finished flow stays (for the device's status) without anything secret in it.
+		expect(
+			h.db
+				.query("SELECT status, code_enc, confirm_hash FROM oauth_flows")
+				.all(),
+		).toEqual([{ status: "connected", code_enc: null, confirm_hash: null }]);
 
 		// A call goes through with the access token.
 		const res = await h.u1.call(app.id, "list_shopping", {});
@@ -709,70 +791,77 @@ describe("connected apps are per user", () => {
 		expect(mA.calls).toEqual([]);
 	});
 
-	test("the OAuth callback completes only in the browser that started it", async () => {
+	test("the starting browser completes at once; a wrong cookie is refused", async () => {
 		const m = mock();
 		const h = appHarness();
-		const { app, back } = await startOAuth(h, m, h.token);
-		// Without the cookie (another browser, or a link sent to someone else): refused.
-		const cb = await h.app.fetch(req(`/oauth/callback${back.search}`));
-		expect(cb.status).toBe(302);
-		expect(cb.headers.get("location")).toBe("/?result=error#connections");
-		const row = h.db
-			.query("SELECT status, tokens_enc FROM apps WHERE id = ?")
-			.get(app.id) as { status: string; tokens_enc: string | null };
-		expect(row.tokens_enc).toBeNull();
-		expect(row.status).not.toBe("connected");
-		// The flow is gone: it cannot be finished later either.
-		expect(h.db.query("SELECT COUNT(*) AS n FROM oauth_flows").get()).toEqual({
-			n: 0,
-		});
-
-		// A wrong value under the right name is refused too.
-		const again = await startOAuth(h, m, h.token);
-		const name = flowCookieName(again.back.searchParams.get("state") as string);
-		expect(again.cookie.startsWith(`${name}=`)).toBe(true);
+		// A wrong value under the right name is refused, and the flow is over.
+		const first = await startOAuth(h, m, h.token);
+		const name = flowCookieName(first.back.searchParams.get("state") as string);
+		expect(first.cookie.startsWith(`${name}=`)).toBe(true);
 		const forged = await h.app.fetch(
-			req(`/oauth/callback${again.back.search}`, {
+			req(`/oauth/callback${first.back.search}`, {
 				headers: { Cookie: `${name}=not-the-value` },
 			}),
 		);
 		expect(forged.headers.get("location")).toBe("/?result=error#connections");
-		expect(h.u1.get(again.app.id)?.status).not.toBe("connected");
+		expect(h.u1.get(first.app.id)?.status).not.toBe("connected");
+		expect(
+			(await flowStatus(h, h.token, first.flow.id)).body?.flow,
+		).toMatchObject({ status: "failed", error: "browser" });
+		// Nor can it be finished afterwards without the cookie.
+		const later = await callback(h, first.back);
+		expect(later.status).toBe(410);
+		expect(m.accessTokens.size).toBe(0);
 
 		// The real browser: connected, and the cookie is cleared.
-		const third = await startOAuth(h, m, h.token);
+		const second = await startOAuth(h, m, h.token);
 		const ok = await h.app.fetch(
-			req(`/oauth/callback${third.back.search}`, {
-				headers: { Cookie: `other=1; ${third.cookie}` },
+			req(`/oauth/callback${second.back.search}`, {
+				headers: { Cookie: `other=1; ${second.cookie}` },
 			}),
 		);
 		expect(ok.headers.get("location")).toBe(
-			`/?app=${third.app.id}&result=connected#connections`,
+			`/?app=${second.app.id}&result=connected#connections`,
 		);
 		expect(ok.headers.get("set-cookie")).toContain("Max-Age=0");
-		expect(h.u1.get(third.app.id)?.status).toBe("connected");
-		expect(h.u1.get(app.id)?.status).not.toBe("connected");
+		expect(h.u1.get(second.app.id)?.status).toBe("connected");
+		expect((await flowStatus(h, h.token, second.flow.id)).body?.flow).toEqual({
+			id: second.flow.id,
+			app: second.app.id,
+			status: "connected",
+			expiresAt: second.flow.expiresAt,
+		});
 	});
 
-	test("cross-user: B's sign-in link finished in A's browser connects nothing", async () => {
+	test("cross-user: B's link opened in A's browser can only connect B's app, after B's name is shown", async () => {
 		const m = mock();
 		const h = appHarness();
-		const b = pairDevice(h, { user: user(h, "Member") });
-		// B starts a sign-in and sends the link to A, who consents with A's account.
+		const b = pairDevice(h, { user: user(h, "Member"), name: "Member phone" });
+		// B starts a sign-in and the link ends up in A's browser, which has a sign-in cookie of its
+		// own but not B's; A consents with A's account.
 		const bFlow = await startOAuth(h, m, b.token);
-		// A's browser has a sign-in cookie of its own, but not B's.
 		const aFlow = await startOAuth(h, m, h.token);
-		const cb = await h.app.fetch(
-			req(`/oauth/callback${bFlow.back.search}`, {
-				headers: { Cookie: aFlow.cookie },
-			}),
+		const page = await confirmForm(
+			await callback(h, bFlow.back, { Cookie: aFlow.cookie }),
 		);
-		expect(cb.headers.get("location")).toBe("/?result=error#connections");
-		const bApp = h.apps.forUser(2).get(bFlow.app.id);
-		expect(bApp?.status).not.toBe("connected");
+		// Nothing is connected (or even exchanged) before the explicit confirmation, and the page
+		// says whose Springbud this goes to.
+		expect(m.accessTokens.size).toBe(0);
+		expect(page.html).toContain("Springbud user Member");
+		expect(page.html).toContain("Member phone");
+		expect(h.apps.forUser(2).get(bFlow.app.id)?.status).not.toBe("connected");
+		// Confirming connects B's app (the starter's), never A's.
+		const done = await confirmPost(h, { flow: page.flow, token: page.token });
+		expect(done.status).toBe(200);
+		expect(h.apps.forUser(2).get(bFlow.app.id)?.status).toBe("connected");
+		expect(h.u1.get(aFlow.app.id)?.status).not.toBe("connected");
 		expect(
-			h.db.query("SELECT tokens_enc FROM apps WHERE user_id = 2").get(),
-		).toEqual({ tokens_enc: null });
+			h.db
+				.query(
+					"SELECT COUNT(*) AS n FROM apps WHERE user_id = 1 AND tokens_enc IS NOT NULL",
+				)
+				.get(),
+		).toEqual({ n: 0 });
 		// A's own flow still works in A's browser, for A only.
 		const aCb = await h.app.fetch(
 			req(`/oauth/callback${aFlow.back.search}`, {
@@ -781,7 +870,6 @@ describe("connected apps are per user", () => {
 		);
 		expect(aCb.headers.get("location")).toContain("result=connected");
 		expect(h.u1.get(aFlow.app.id)?.status).toBe("connected");
-		expect(h.apps.forUser(2).get(bFlow.app.id)?.status).not.toBe("connected");
 	});
 
 	test("a sign-in whose device was revoked, or whose user was disabled, is refused", async () => {
@@ -818,19 +906,29 @@ describe("connected apps are per user", () => {
 		);
 	});
 
-	test("a provider's error only counts from the starting browser", async () => {
+	test("a provider's error: the starting browser marks the app; elsewhere only the flow ends", async () => {
 		const m = mock();
 		const h = appHarness();
-		const flow = await startOAuth(h, m, h.token);
-		const state = flow.back.searchParams.get("state") as string;
-		const q = `?state=${encodeURIComponent(state)}&error=access_denied`;
-		const stranger = await h.app.fetch(req(`/oauth/callback${q}`));
-		expect(stranger.headers.get("location")).toBe(
-			"/?result=denied#connections",
+		const err = (back: URL) =>
+			`?state=${encodeURIComponent(back.searchParams.get("state") as string)}&error=access_denied`;
+		const stranger = await startOAuth(h, m, h.token);
+		const page = await h.app.fetch(
+			req(`/oauth/callback${err(stranger.back)}`, {
+				headers: { "Accept-Language": "sv" },
+			}),
 		);
-		expect(h.u1.get(flow.app.id)?.status).toBe("pending");
+		expect(page.status).toBe(200);
+		expect(await page.text()).toContain("Inloggningen slutfördes inte.");
+		expect(h.u1.get(stranger.app.id)?.status).toBe("pending");
+		expect(
+			(await flowStatus(h, h.token, stranger.flow.id)).body?.flow,
+		).toMatchObject({ status: "failed", error: "denied" });
+
+		const flow = await startOAuth(h, m, h.token);
 		const mine = await h.app.fetch(
-			req(`/oauth/callback${q}`, { headers: { Cookie: flow.cookie } }),
+			req(`/oauth/callback${err(flow.back)}`, {
+				headers: { Cookie: flow.cookie },
+			}),
 		);
 		expect(mine.headers.get("location")).toBe(
 			`/?app=${flow.app.id}&result=denied#connections`,
@@ -886,6 +984,285 @@ describe("connected apps are per user", () => {
 			h.apps.forUser(member.id).call("familjen", "list_shopping", {}),
 		).rejects.toThrow();
 		expect(m.calls.length).toBe(1);
+	});
+});
+
+describe("OAuth sign-in in another browser context (home-screen web app, native app)", () => {
+	test("without the cookie: a confirmation page first, then the app connects to the starting user", async () => {
+		const m = mock();
+		const h = appHarness();
+		const flow = await startOAuth(h, m, h.token);
+		expect(flow.flow.returnMode).toBe("web");
+		expect((await flowStatus(h, h.token, flow.flow.id)).body?.flow.status).toBe(
+			"pending",
+		);
+		const res = await callback(h, flow.back, {
+			"Accept-Language": "sv-SE,en;q=0.5",
+		});
+		// A strict page of its own: no script; the form posts only here.
+		const csp = res.headers.get("content-security-policy") ?? "";
+		expect(csp).toContain("default-src 'none'");
+		expect(csp).toContain("form-action 'self'");
+		expect(csp).not.toContain("script-src");
+		expect(res.headers.get("cache-control")).toBe("no-store");
+		expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+		const page = await confirmForm(res);
+		expect(page.html).toContain('lang="sv"');
+		expect(page.html).toContain("Koppla Familjen till Springbud?");
+		expect(page.html).not.toContain("<script");
+		// Nothing exchanged or stored yet; the code is held encrypted only.
+		expect(m.accessTokens.size).toBe(0);
+		expect(h.u1.get(flow.app.id)?.status).toBe("pending");
+		const held = h.db
+			.query("SELECT code_enc, confirm_hash FROM oauth_flows")
+			.get() as { code_enc: string; confirm_hash: string };
+		expect(held.code_enc.startsWith("v1:")).toBe(true);
+		expect(held.code_enc).not.toContain(
+			flow.back.searchParams.get("code") as string,
+		);
+		expect(held.confirm_hash).not.toBe(page.token);
+		expect(page.token.length).toBeGreaterThanOrEqual(43);
+		// The starting device sees the same match code as the page.
+		const waiting = (await flowStatus(h, h.token, flow.flow.id)).body?.flow;
+		expect(waiting?.status).toBe("needs_confirmation");
+		expect(waiting?.matchCode).toMatch(/^[A-HJKMNP-Z2-9]{4}$/);
+		expect(page.html).toContain(`<p class="code">${waiting?.matchCode}</p>`);
+
+		const done = await confirmPost(h, { flow: page.flow, token: page.token });
+		expect(done.status).toBe(200);
+		expect(await done.text()).toContain("Done — return to Springbud");
+		expect(h.u1.get(flow.app.id)?.status).toBe("connected");
+		expect(m.accessTokens.size).toBe(1);
+		expect((await flowStatus(h, h.token, flow.flow.id)).body?.flow.status).toBe(
+			"connected",
+		);
+		expect(
+			h.db.query("SELECT code_enc, confirm_hash FROM oauth_flows").get(),
+		).toEqual({ code_enc: null, confirm_hash: null });
+		// Nothing secret was logged.
+		const all = logged.join("\n");
+		for (const secret of [page.token, flow.back.searchParams.get("code")])
+			expect(all).not.toContain(secret as string);
+	});
+
+	test("the confirmation token is single use and only works for its own flow", async () => {
+		const m = mock();
+		const h = appHarness();
+		const x = await startOAuth(h, m, h.token);
+		const y = await startOAuth(h, m, h.token, { name: "Other" });
+		const px = await confirmForm(await callback(h, x.back));
+		const py = await confirmForm(await callback(h, y.back));
+		// X's token on Y's flow: refused, and Y is left as it was.
+		const swapped = await confirmPost(h, { flow: py.flow, token: px.token });
+		expect(swapped.status).toBe(403);
+		expect(await swapped.text()).toContain("This confirmation is not valid.");
+		expect((await flowStatus(h, h.token, y.flow.id)).body?.flow.status).toBe(
+			"needs_confirmation",
+		);
+		// A missing or made-up token, or an unknown flow: refused.
+		expect((await confirmPost(h, { flow: py.flow })).status).toBe(403);
+		expect(
+			(await confirmPost(h, { flow: "nope", token: py.token })).status,
+		).toBe(400);
+		// Another site's form cannot post it.
+		const foreign = await confirmPost(
+			h,
+			{ flow: py.flow, token: py.token },
+			{ Origin: "https://evil.example" },
+		);
+		expect(foreign.status).toBe(403);
+		expect(m.accessTokens.size).toBe(0);
+		// Once each, then never again.
+		expect(
+			(await confirmPost(h, { flow: px.flow, token: px.token })).status,
+		).toBe(200);
+		expect(
+			(await confirmPost(h, { flow: py.flow, token: py.token })).status,
+		).toBe(200);
+		const replay = await confirmPost(h, { flow: px.flow, token: px.token });
+		expect(replay.status).toBe(410);
+		expect(m.accessTokens.size).toBe(2);
+		expect(h.u1.get(x.app.id)?.status).toBe("connected");
+		expect(h.u1.get(y.app.id)?.status).toBe("connected");
+		// The callback after a confirmation page cannot be used again either.
+		expect((await callback(h, x.back)).status).toBe(410);
+	});
+
+	test("unknown, reused and expired sign-ins get a clear page", async () => {
+		const m = mock();
+		const h = appHarness();
+		const unknown = await h.app.fetch(
+			req("/oauth/callback?state=made-up&code=abc", {
+				headers: { "Accept-Language": "en" },
+			}),
+		);
+		expect(unknown.status).toBe(400);
+		expect(await unknown.text()).toContain("This sign-in link is not valid.");
+		expect((await callback(h, new URL("https://x/?code=a"))).status).toBe(400);
+
+		// Expired before the provider sent the user back.
+		const late = await startOAuth(h, m, h.token);
+		h.clock.now += 11 * 60_000;
+		const expired = await callback(h, late.back);
+		expect(expired.status).toBe(410);
+		expect(await expired.text()).toContain("This sign-in link has expired.");
+		expect(
+			(await flowStatus(h, h.token, late.flow.id)).body?.flow,
+		).toMatchObject({ status: "failed", error: "expired" });
+
+		// The confirmation page expires too.
+		const slow = await startOAuth(h, m, h.token);
+		const page = await confirmForm(await callback(h, slow.back));
+		h.clock.now += 6 * 60_000;
+		expect(
+			(await flowStatus(h, h.token, slow.flow.id)).body?.flow,
+		).toMatchObject({ status: "failed", error: "expired" });
+		const gone = await confirmPost(h, { flow: page.flow, token: page.token });
+		expect(gone.status).toBe(410);
+		expect(await gone.text()).toContain("expired");
+		expect(m.accessTokens.size).toBe(0);
+		expect(h.u1.get(slow.app.id)?.status).not.toBe("connected");
+
+		// Cancelling connects nothing.
+		const no = await startOAuth(h, m, h.token);
+		const noPage = await confirmForm(await callback(h, no.back));
+		const cancelled = await confirmPost(h, {
+			flow: noPage.flow,
+			token: noPage.token,
+			action: "cancel",
+		});
+		expect(await cancelled.text()).toContain("Nothing was connected.");
+		expect(h.u1.get(no.app.id)?.status).not.toBe("connected");
+		expect(m.accessTokens.size).toBe(0);
+	});
+
+	test("a revoked device or disabled user is refused, also between the page and the confirmation", async () => {
+		const m = mock();
+		const h = appHarness();
+		const member = user(h, "Member");
+		const b = pairDevice(h, { user: member });
+
+		const before = await startOAuth(h, m, b.token);
+		setUserDisabled(h.db, member.id, true);
+		expect((await callback(h, before.back)).status).toBe(403);
+		setUserDisabled(h.db, member.id, false);
+
+		const between = await startOAuth(h, m, b.token);
+		const page = await confirmForm(await callback(h, between.back));
+		h.db
+			.query("UPDATE devices SET revoked_at = ? WHERE id = ?")
+			.run(h.clock.now, b.device.id);
+		const res = await confirmPost(h, { flow: page.flow, token: page.token });
+		expect(res.status).toBe(403);
+		expect(await res.text()).toContain("no longer paired");
+		expect(h.apps.forUser(member.id).get(between.app.id)?.status).not.toBe(
+			"connected",
+		);
+		expect(m.accessTokens.size).toBe(0);
+	});
+
+	test("the status of a sign-in answers only the device that started it", async () => {
+		const m = mock();
+		const h = appHarness();
+		const flow = await startOAuth(h, m, h.token);
+		const sameUser = pairDevice(h, { user: getUser(h.db, 1) as User });
+		const other = pairDevice(h, { user: user(h, "Member") });
+		expect((await flowStatus(h, h.token, flow.flow.id)).status).toBe(200);
+		expect((await flowStatus(h, sameUser.token, flow.flow.id)).status).toBe(
+			404,
+		);
+		expect((await flowStatus(h, other.token, flow.flow.id)).status).toBe(404);
+		expect((await flowStatus(h, h.token, "unknown")).status).toBe(404);
+		expect(
+			(await h.app.fetch(req(`/v1/oauth/flows/${flow.flow.id}`))).status,
+		).toBe(401);
+	});
+
+	test("native sign-ins return only to the configured return URL", async () => {
+		const m = mock();
+		const h = appHarness();
+		await expect(
+			h.app
+				.fetch(
+					req("/v1/apps", {
+						token: h.token,
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({
+							url: m.mcpUrl,
+							returnMode: "https://evil.example",
+						}),
+					}),
+				)
+				.then((r) => r.status),
+		).resolves.toBe(400);
+		// A caller-supplied URL is ignored: only the configured one is ever used.
+		const flow = await startOAuth(h, m, h.token, {
+			returnMode: "native",
+			returnUrl: "https://evil.example/steal",
+			redirect_uri: "https://evil.example/steal",
+		});
+		expect(flow.flow.returnMode).toBe("native");
+		const res = await callback(h, flow.back);
+		expect(res.headers.get("content-security-policy")).toContain(
+			"form-action 'self' springbud:",
+		);
+		const page = await confirmForm(res);
+		const done = await confirmPost(h, {
+			flow: page.flow,
+			token: page.token,
+			returnUrl: "https://evil.example/steal",
+		});
+		expect(done.status).toBe(303);
+		expect(done.headers.get("location")).toBe(
+			`springbud://oauth-complete?flow=${flow.flow.id}&status=connected`,
+		);
+		expect(h.u1.get(flow.app.id)?.status).toBe("connected");
+
+		// A failure goes back to the app too, without anything secret in the URL.
+		const denied = await startOAuth(h, m, h.token, {
+			returnMode: "native",
+			name: "Other",
+		});
+		const state = denied.back.searchParams.get("state") as string;
+		const back = await h.app.fetch(
+			req(
+				`/oauth/callback?state=${encodeURIComponent(state)}&error=access_denied`,
+			),
+		);
+		expect(back.status).toBe(302);
+		expect(back.headers.get("location")).toBe(
+			`springbud://oauth-complete?flow=${denied.flow.id}&status=failed`,
+		);
+
+		// A configured https return URL (universal link) is used as is.
+		const h2 = appHarness({ appReturnUrl: "https://app.example/oauth-done" });
+		const f2 = await startOAuth(h2, m, h2.token, { returnMode: "native" });
+		const r2 = await callback(h2, f2.back);
+		expect(r2.headers.get("content-security-policy")).toContain(
+			"form-action 'self' https://app.example",
+		);
+		const p2 = await confirmForm(r2);
+		const d2 = await confirmPost(h2, { flow: p2.flow, token: p2.token });
+		expect(d2.headers.get("location")).toBe(
+			`https://app.example/oauth-done?flow=${f2.flow.id}&status=connected`,
+		);
+	});
+
+	test("APP_RETURN_URL takes an app scheme or https only", () => {
+		expect(testEnv().APP_RETURN_URL).toBe("springbud://oauth-complete");
+		expect(
+			testEnv({ APP_RETURN_URL: "https://app.example/done" }).APP_RETURN_URL,
+		).toBe("https://app.example/done");
+		for (const bad of [
+			"javascript:alert(1)",
+			"data:text/html,x",
+			"http://app.example/done",
+			"springbud://oauth-complete?x=1",
+			"springbud://oauth-complete#x",
+			"not a url",
+		])
+			expect(() => testEnv({ APP_RETURN_URL: bad })).toThrow(/APP_RETURN_URL/);
 	});
 });
 

@@ -1,4 +1,4 @@
-import { loadApps, oauthResult, renderApps } from "./apps.ts";
+import { loadApps, oauthResult, pendingFlow, renderApps } from "./apps.ts";
 import { loadAgents, renderAgents, type Ui } from "./connections.ts";
 import { type Lang, STRINGS, type Strings } from "./i18n.ts";
 import {
@@ -741,8 +741,9 @@ async function start(): Promise<void> {
 		state.me = me.user ?? null;
 		state.isAdmin = Boolean(me.user?.isAdmin ?? me.isAdmin);
 		render();
-		// Back from an app's sign-in page: show the result and the connections screen.
-		if (oauthResult(ui)) {
+		// Back from an app's sign-in page, or one still running in another window: show the result
+		// (or the wait) on the connections screen.
+		if (oauthResult(ui) || pendingFlow()) {
 			state.openConnections = true;
 			render();
 			void loadAgents(ui);
