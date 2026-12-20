@@ -627,6 +627,11 @@ bun test
 bun run check && bun run typecheck
 ```
 
+`bun run e2e` (Playwright, in CI on every PR) walks the sign-up flow in Chromium: an invite, an
+access request, the emailed code (written to a file, never sent), the setup guide and a recorded
+note answered by a stub router. Screenshots of each screen land in `server/test-results/screens`.
+Locally it needs `bunx playwright install chromium` first.
+
 ## License
 
 [AGPL-3.0](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) that allows
