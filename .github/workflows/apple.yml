@@ -1,0 +1,125 @@
+name: Apple
+
+# The iPhone and Apple Watch apps: generate the Xcode project, run the SpringbudKit and app unit
+# tests, build both apps for the simulator, and take screenshots of the key screens in English and
+# Swedish. Main also uploads a build to TestFlight once the App Store Connect secrets exist.
+# macOS minutes are free for public repositories; the workflow only runs when apple/ changes.
+on:
+  pull_request:
+    paths:
+      - "apple/**"
+      - ".github/workflows/apple.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apple/**"
+      - ".github/workflows/apple.yml"
+  workflow_dispatch:
+
+# PR runs: a newer push cancels the superseded run. Main: one group per commit, so an upload is
+# never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Apple · Build · Test
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Xcode and XcodeGen
+        run: scripts/setup-ci.sh
+      - name: Generate the Xcode project
+        run: xcodegen generate
+      - name: SpringbudKit unit tests
+        working-directory: apple/SpringbudKit
+        run: swift test 2>&1 | xcbeautify --renderer github-actions
+      - name: Build iPhone and watch apps, run app unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -project Springbud.xcodeproj -scheme Springbud \
+            -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
+            -derivedDataPath build/dd -resultBundlePath build/tests.xcresult \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
+      - name: Screenshots
+        run: scripts/screenshots.sh build/dd build/screenshots
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screenshots
+          path: apple/build/screenshots
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: apple/build/tests.xcresult
+          retention-days: 7
+
+  testflight:
+    # Main only, after the build passes. Skips (green) until the App Store Connect secrets are set;
+    # see apple/SETUP.md.
+    name: Apple · TestFlight
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apple
+    env:
+      ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+      ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      BUNDLE_PREFIX: ${{ vars.SPRINGBUD_BUNDLE_PREFIX }}
+    steps:
+      - name: Check secrets
+        id: gate
+        working-directory: .
+        env:
+          HAS_KEY: ${{ secrets.ASC_KEY_P8 != '' }}
+        run: |
+          if [ -n "$ASC_KEY_ID" ] && [ -n "$ASC_ISSUER_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ "$HAS_KEY" = true ]; then
+            echo "enabled=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >>"$GITHUB_OUTPUT"
+            echo "::notice title=TestFlight skipped::Set ASC_KEY_ID, ASC_ISSUER_ID, ASC_KEY_P8 and APPLE_TEAM_ID (apple/SETUP.md) to upload builds."
+          fi
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.enabled == 'true'
+      - name: Set up Xcode and XcodeGen
+        if: steps.gate.outputs.enabled == 'true'
+        run: scripts/setup-ci.sh
+      - name: Generate the Xcode project
+        if: steps.gate.outputs.enabled == 'true'
+        run: xcodegen generate
+      - name: Write the API key
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" >"$key"
+          echo "ASC_KEY_PATH=$key" >>"$GITHUB_ENV"
+      - name: Archive and upload to TestFlight
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: scripts/testflight.sh
+      - name: Remove the API key
+        if: always() && steps.gate.outputs.enabled == 'true'
+        working-directory: .
+        run: rm -f "$RUNNER_TEMP"/AuthKey_*.p8
