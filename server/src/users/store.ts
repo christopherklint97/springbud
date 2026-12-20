@@ -17,7 +17,55 @@ export type User = {
 	ntfy_url: string | null;
 	/** The address the user signs in with (normalised), or null. */
 	email: string | null;
+	/** "sv" or "en", chosen in the setup guide; null: not chosen. */
+	language: string | null;
+	/** The setup guide's current step (0-based), and when it was finished. */
+	onboarding_step: number;
+	onboarded_at: number | null;
 };
+
+export const ONBOARDING_STEPS = 6;
+
+/**
+ * The user's own profile and setup guide: language ("sv"/"en"), the step they are on, and done
+ * (finished; false opens the guide again).
+ */
+export function setUserProfile(
+	db: Database,
+	id: number,
+	p: { language?: unknown; step?: unknown; done?: unknown },
+	now = Date.now(),
+): User {
+	const user = getUser(db, id);
+	if (!user) throw new UserError("No such user.", 404);
+	if (p.language !== undefined && p.language !== "sv" && p.language !== "en")
+		throw new UserError('language: "sv" or "en"');
+	if (
+		p.step !== undefined &&
+		!(
+			typeof p.step === "number" &&
+			Number.isInteger(p.step) &&
+			p.step >= 0 &&
+			p.step < ONBOARDING_STEPS
+		)
+	)
+		throw new UserError(`onboardingStep: 0–${ONBOARDING_STEPS - 1}`);
+	if (p.done !== undefined && typeof p.done !== "boolean")
+		throw new UserError("onboardingDone: true or false");
+	db.query(
+		"UPDATE users SET language = ?, onboarding_step = ?, onboarded_at = ? WHERE id = ?",
+	).run(
+		(p.language as string | undefined) ?? user.language,
+		(p.step as number | undefined) ?? user.onboarding_step,
+		p.done === undefined
+			? user.onboarded_at
+			: p.done
+				? (user.onboarded_at ?? now)
+				: null,
+		id,
+	);
+	return getUser(db, id) as User;
+}
 
 /** Uids of the agent accounts: UID_BASE + user id, inside the range springbud-account accepts. */
 export const UID_BASE = 20000;

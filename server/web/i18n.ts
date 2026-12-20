@@ -203,6 +203,60 @@ const en = {
 	emailSaved: "Saved. You can sign in with this address.",
 	emailRemove: "Remove address",
 	emailRemoved: "Removed.",
+	guideTitle: "Setup guide",
+	guideSettingsHelp:
+		"Name and language, your Claude and Codex sign-ins, apps, notifications and the Home Screen, step by step.",
+	guideOpen: "Open the setup guide",
+	guideStep: "Step",
+	guideStepName: "Your name and language",
+	guideStepClaude: "Connect Claude",
+	guideStepCodex: "Connect Codex (optional)",
+	guideStepApps: "Connected apps (optional)",
+	guideStepNotify: "Notifications (optional)",
+	guideStepHome: "Home Screen and a first note",
+	guideNameHelp:
+		"Welcome to Springbud. Speak a note, and it goes to the right agent. First: what should we call you?",
+	guideName: "Your name",
+	guideLanguage: "Language",
+	guideClaudeHelp:
+		"Springbud hands your notes to Claude Code on the server, signed in with your own Claude account. Nobody else can use it.",
+	guideClaudeHow:
+		"Tap Connect, open the sign-in page, sign in with your Claude account (Pro or Max, or API billing), then copy the code the page shows and paste it here.",
+	guideCodexHelp:
+		"If you have ChatGPT, you can also send notes to Codex, signed in with your own ChatGPT account.",
+	guideCodexDevice:
+		"Before you connect: in ChatGPT, open Settings → Security and turn on device code sign-in for Codex. Otherwise the code is refused.",
+	guideAppsHelp:
+		"Connect apps such as Notion, Linear or your calendar, so the router and your agents can use them. Actions that change data wait for your approval.",
+	guideOpenConnections: "Open Connections",
+	guideAppsLater:
+		"You can do this any time under Connections at the bottom of the main screen.",
+	guideNotifyHelp:
+		"Get a push notification when a note is done or needs your approval, through the free ntfy app.",
+	guideNotify1: "Install “ntfy” from the App Store and open it.",
+	guideNotify2:
+		"Tap +, enter the topic below exactly (we made a long random one for you), and subscribe.",
+	guideNotify3: "Tap “Send a test”, then Next.",
+	guideNotifyTest: "Send a test",
+	guideNotifySending: "Sending…",
+	guideNotifySent: "Sent. It should arrive in the ntfy app in a few seconds.",
+	guideHomeHelp: "Add Springbud to your Home Screen so it opens like an app:",
+	guideHome1: "In Safari, tap the Share button (the square with an arrow).",
+	guideHome2: "Scroll down and tap “Add to Home Screen”, then Add.",
+	guideHome3: "Open Springbud from the new icon on your Home Screen.",
+	guideHomeSignIn:
+		"The Home Screen app keeps its own sign-in: if it asks, sign in again with your email. The guide continues where you left off.",
+	guideHomeDone: "You are using Springbud from the Home Screen.",
+	guideTestTitle: "Try it",
+	guideTestHelp:
+		"Tap the button, allow the microphone, and say something like “What time is it?”. The router answers here.",
+	guideBack: "Back",
+	guideSkip: "Skip",
+	guideNext: "Next",
+	guideFinish: "Finish",
+	guideLater: "Finish later",
+	guideReminder: "Your setup is not finished",
+	guideResume: "Continue setup",
 	status: {
 		queued: "Queued",
 		transcribing: "Transcribing",
@@ -418,6 +472,62 @@ const sv: typeof en = {
 	emailSaved: "Sparat. Du kan logga in med den här adressen.",
 	emailRemove: "Ta bort adressen",
 	emailRemoved: "Borttagen.",
+	guideTitle: "Kom igång-guide",
+	guideSettingsHelp:
+		"Namn och språk, inloggning i Claude och Codex, appar, notiser och hemskärmen, steg för steg.",
+	guideOpen: "Öppna guiden",
+	guideStep: "Steg",
+	guideStepName: "Ditt namn och språk",
+	guideStepClaude: "Koppla Claude",
+	guideStepCodex: "Koppla Codex (valfritt)",
+	guideStepApps: "Kopplade appar (valfritt)",
+	guideStepNotify: "Notiser (valfritt)",
+	guideStepHome: "Hemskärmen och en första anteckning",
+	guideNameHelp:
+		"Välkommen till Springbud. Säg något, så går det till rätt agent. Först: vad ska vi kalla dig?",
+	guideName: "Ditt namn",
+	guideLanguage: "Språk",
+	guideClaudeHelp:
+		"Springbud lämnar dina anteckningar till Claude Code på servern, inloggad med ditt eget Claude-konto. Ingen annan kan använda det.",
+	guideClaudeHow:
+		"Tryck på Anslut, öppna inloggningssidan, logga in med ditt Claude-konto (Pro eller Max, eller API-fakturering), kopiera sedan koden som sidan visar och klistra in den här.",
+	guideCodexHelp:
+		"Har du ChatGPT kan du också skicka anteckningar till Codex, inloggad med ditt eget ChatGPT-konto.",
+	guideCodexDevice:
+		"Innan du ansluter: öppna Inställningar → Säkerhet i ChatGPT och slå på inloggning med enhetskod för Codex. Annars nekas koden.",
+	guideAppsHelp:
+		"Koppla appar som Notion, Linear eller din kalender, så att routern och dina agenter kan använda dem. Handlingar som ändrar data väntar på ditt godkännande.",
+	guideOpenConnections: "Öppna Kopplingar",
+	guideAppsLater:
+		"Du kan göra det när som helst under Kopplingar längst ner på startsidan.",
+	guideNotifyHelp:
+		"Få en notis när en anteckning är klar eller behöver ditt godkännande, via den kostnadsfria appen ntfy.",
+	guideNotify1: "Installera ”ntfy” från App Store och öppna den.",
+	guideNotify2:
+		"Tryck på +, skriv in ämnet nedan exakt (vi har gjort ett långt slumpat åt dig) och prenumerera.",
+	guideNotify3: "Tryck på ”Skicka ett test” och sedan Nästa.",
+	guideNotifyTest: "Skicka ett test",
+	guideNotifySending: "Skickar…",
+	guideNotifySent:
+		"Skickat. Det bör komma fram i ntfy-appen om några sekunder.",
+	guideHomeHelp: "Lägg Springbud på hemskärmen så öppnas den som en app:",
+	guideHome1: "Tryck på Dela-knappen i Safari (rutan med en pil).",
+	guideHome2:
+		"Skrolla ner, tryck på ”Lägg till på hemskärmen” och sedan Lägg till.",
+	guideHome3: "Öppna Springbud från den nya symbolen på hemskärmen.",
+	guideHomeSignIn:
+		"Hemskärmsappen har en egen inloggning: om den frågar, logga in igen med din e-post. Guiden fortsätter där du slutade.",
+	guideHomeDone: "Du använder Springbud från hemskärmen.",
+	guideTestTitle: "Prova",
+	guideTestHelp:
+		"Tryck på knappen, tillåt mikrofonen och säg till exempel ”Vad är klockan?”. Routern svarar här.",
+	guideBack: "Tillbaka",
+	guideSkip: "Hoppa över",
+	guideNext: "Nästa",
+	guideFinish: "Klar",
+	guideLater: "Gör klart senare",
+	guideReminder: "Du är inte klar med att komma igång",
+	guideResume: "Fortsätt",
 	status: {
 		queued: "I kö",
 		transcribing: "Transkriberar",
