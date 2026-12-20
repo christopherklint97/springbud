@@ -307,6 +307,14 @@ label {
 	margin-top: 0.5rem;
 }
 
+.target .mcp textarea {
+	display: block;
+	width: 100%;
+	box-sizing: border-box;
+	font-family: ui-monospace, monospace;
+	font-size: 0.85rem;
+}
+
 [hidden] {
 	display: none;
 }

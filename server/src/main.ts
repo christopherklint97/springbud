@@ -68,9 +68,10 @@ const runners = new Map(
 	targets.map((t) => [t.id, createRunner(t, env, process.env, launch)]),
 );
 const proxyHost = "127.0.0.1";
+const box = SecretBox.fromEnv(env.SECRETS_KEY);
 const apps = new AppGateway({
 	db,
-	box: SecretBox.fromEnv(env.SECRETS_KEY),
+	box,
 	publicUrl: env.PUBLIC_URL,
 	targets: targets.filter((t) => t.kind !== "webhook").map((t) => t.id),
 	proxyUrl: `http://${proxyHost}:${env.APPS_PROXY_PORT}/mcp`,
@@ -89,6 +90,7 @@ const pipeline = new Pipeline({
 	events,
 	notifier: Notifier.fromEnv(env),
 	apps,
+	box,
 	account: (id) => accounts.account(id),
 });
 
@@ -108,6 +110,7 @@ const app = createApp({
 	accounts,
 	agents,
 	apps,
+	box,
 });
 
 const server = Bun.serve({

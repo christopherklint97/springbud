@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { SecretBox } from "../src/apps/crypto.ts";
 import type { AppGateway } from "../src/apps/gateway.ts";
 import {
 	createPairingCode,
@@ -156,6 +157,8 @@ export function harness(
 		env?: Record<string, string>;
 		agents?: AgentConnections;
 		apps?: (h: { db: Database; clock: { now: number } }) => AppGateway;
+		/** SECRETS_KEY for the users' own MCP servers. */
+		box?: SecretBox | null;
 	} = {},
 ): Harness {
 	const env = testEnv(opts.env);
@@ -179,6 +182,7 @@ export function harness(
 		events,
 		notifier: new Notifier([]),
 		apps,
+		box: opts.box ?? null,
 		account: (id) => accounts.account(id),
 		now: () => clock.now,
 	});
@@ -193,6 +197,7 @@ export function harness(
 		accounts,
 		agents: opts.agents,
 		apps,
+		box: opts.box ?? null,
 		now: () => clock.now,
 	});
 	return {

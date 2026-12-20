@@ -115,6 +115,13 @@ const en = {
 	signedInAs: "Signed in as",
 	adminBadge: "admin",
 	targetEnabled: "On for me",
+	mcpServers: "MCP servers (JSON)",
+	mcpHelp:
+		"Your own remote MCP servers (type http or sse, https URLs, optional headers) for this target. Only your runs use them; tokens are stored encrypted.",
+	mcpHasDefault:
+		"They are added to the installation's servers; one with the same name replaces it.",
+	mcpClear: "Clear",
+	mcpCleared: "Cleared.",
 	users: "Household",
 	usersHelp:
 		"Each person signs in to their own Claude and ChatGPT accounts and connects their own apps. You see their connection status here, never their notes.",
@@ -277,6 +284,13 @@ const sv: typeof en = {
 	signedInAs: "Inloggad som",
 	adminBadge: "admin",
 	targetEnabled: "På för mig",
+	mcpServers: "MCP-servrar (JSON)",
+	mcpHelp:
+		"Dina egna MCP-servrar på nätet (typ http eller sse, https-adresser, valfria headers) för den här mottagaren. Bara dina körningar använder dem; nycklar sparas krypterade.",
+	mcpHasDefault:
+		"De läggs till installationens servrar; en med samma namn ersätter den.",
+	mcpClear: "Rensa",
+	mcpCleared: "Rensat.",
 	users: "Hushållet",
 	usersHelp:
 		"Var och en loggar in med sina egna Claude- och ChatGPT-konton och kopplar sina egna appar. Här ser du deras kopplingar, aldrig deras anteckningar.",

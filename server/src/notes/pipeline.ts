@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import type { SecretBox } from "../apps/crypto.ts";
 import { AppError, type AppGateway, type UserApps } from "../apps/gateway.ts";
 import { resultText } from "../apps/mcp-client.ts";
 import type { Env, TargetConfig } from "../config.ts";
@@ -22,6 +23,7 @@ import {
 	recordConversation,
 	resolveConversation,
 } from "../targets/conversation.ts";
+import { effectiveMcpConfig } from "../targets/mcp.ts";
 import {
 	type AgentAccount,
 	RunSlots,
@@ -54,6 +56,8 @@ export type PipelineDeps = {
 	notifier: Notifier;
 	/** Connected apps (absent when SECRETS_KEY is not set). */
 	apps?: AppGateway;
+	/** SECRETS_KEY: opens each user's own MCP servers for Claude Code targets. */
+	box?: SecretBox | null;
 	/** A user's agent account (Unix account, home, workspace). */
 	account: (userId: number) => AgentAccount;
 	/** CLI runs at once across users (default 2); each user runs one at a time. */
@@ -507,6 +511,11 @@ export class Pipeline {
 			let out: Awaited<ReturnType<typeof runner.run>>;
 			let blocked: NoteAction["calls"] = [];
 			try {
+				// The note owner's own MCP servers on top of the target's default: only theirs.
+				const mcpConfig =
+					target.kind === "claude_code"
+						? effectiveMcpConfig(db, this.d.box ?? null, user.id, target)
+						: null;
 				out = await runner.run({
 					noteId: note.id,
 					createdAt: new Date(note.created_at).toISOString(),
@@ -521,6 +530,7 @@ export class Pipeline {
 						account: this.d.account(user.id),
 					},
 					apps: run ? { url: run.url, token: run.token } : null,
+					mcpConfig,
 				});
 			} finally {
 				blocked = run?.close() ?? [];

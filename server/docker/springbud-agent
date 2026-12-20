@@ -11,6 +11,10 @@
 # CLI in an MCP config file in the user's own home (an argument "@springbud-apps:<url>" is
 # replaced by that file's path).
 #
+# When an argument is "@springbud-mcp", the second stdin line is the user's own MCP config
+# (base64 of JSON, which can carry their tokens): it is written to a file in their home that
+# only their account can read, and the argument is replaced by its path.
+#
 # The CLI runs in HOME=/agent-home/u<id> with a minimal environment, in a working directory
 # inside /workspace/u<id> (created on demand), under `timeout`.
 set -eu
@@ -60,6 +64,25 @@ IFS= read -r token || token=""
 case $token in *[!A-Za-z0-9_-]*) die "bad token" ;; esac
 case $token in '' | sbr_*) ;; *) die "bad token" ;; esac
 
+# The user's own MCP config: written fresh for each run that asks for it, and removed by agent
+# runs without it, so a cleared config does not stay behind in the home.
+mcp_file=$home/.springbud/mcp.json
+wants_mcp=
+for a do
+	case $a in @springbud-mcp) wants_mcp=1 ;; esac
+done
+if [ -n "$wants_mcp" ]; then
+	IFS= read -r mcp || die "MCP placeholder without a config"
+	case $mcp in '' | *[!A-Za-z0-9+/=]*) die "bad MCP config" ;; esac
+	mkdir -p -- "$home/.springbud"
+	printf '%s\n' "$mcp" | base64 -d >"$mcp_file" 2>/dev/null || die "bad MCP config"
+	unset mcp
+elif [ "$cli" = claude ] && [ "${1:-}" = -p ]; then
+	# An agent run (one per user at a time) without one: sign-in and status commands, which
+	# can overlap a run, leave the file alone.
+	rm -f -- "$mcp_file"
+fi
+
 # Replace the apps placeholder with a config file only this account can read. One run per user
 # at a time, so one file per user; the token in it stops working when the run ends.
 for a do
@@ -77,6 +100,7 @@ for a do
 		printf '{"mcpServers":{"springbud":{"type":"http","url":"%s","headers":{"Authorization":"Bearer %s"}}}}\n' \
 			"$url" "$token" >"$a"
 		;;
+	@springbud-mcp) a=$mcp_file ;;
 	esac
 	set -- "$@" "$a"
 done

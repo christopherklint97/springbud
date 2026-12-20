@@ -203,8 +203,9 @@ docker compose exec -it -u sb-u1 app codex login status
 ```
 
 Add MCP servers the usual way, e.g. `docker compose exec -it -u sb-u1 app claude mcp add --scope user …`,
-or point a target at a file with `mcpConfig` (shared by every user of that target). Remember to
-allow-list the MCP tools a target may use in `allowedTools`.
+or point a target at a file with `mcpConfig`, or add your own per target in the web recorder (see
+[MCP servers per user](#mcp-servers-per-user)). Remember to allow-list the MCP tools a target may
+use in `allowedTools`.
 
 #### How the sign-in relay handles your account
 
@@ -381,7 +382,8 @@ Admin rights belong to the user, not to a device.
 What each user has to themselves: their devices, notes and history (the live event stream sends
 only their own notes), approvals (only they or an admin can approve or reject, and approved calls
 run with their own apps), conversation modes and agent sessions, which targets are on for them,
-connected apps and their tokens, the agents' sign-ins, and their daily usage.
+connected apps and their tokens, their own MCP servers, the agents' sign-ins, and their daily
+usage.
 
 **Isolation model.** Every user gets a Unix account in the container, `sb-u<id>`, with a fixed uid
 (`20000 + id`, stored in the database), a home `agent-home/u<id>/` and a workspace
@@ -395,7 +397,7 @@ the container starts. Target working directories are per user: `workdir: /worksp
 becomes `/workspace/u<id>/claude`. Every database query for a user's data goes through one
 scoped layer (`UserData`, and the app gateway per user), and the tests check every API for
 cross-user access. Deleting a user removes their devices, notes, audio, connected apps with their
-tokens, the account, its home and its workspace.
+tokens, their own MCP servers, the account, its home and its workspace.
 
 What this model does not separate: the server itself. It is one process that may start any
 user's CLI through the launcher (that is how it runs each user's notes), so a flaw in the server,
@@ -454,6 +456,39 @@ targets:
 
 Restart after editing: `docker compose restart app`.
 
+#### MCP servers per user
+
+A Claude Code target's `mcpConfig` file is the **installation default**: every user of the target
+gets it, so it must not hold personal credentials (put shared, credential-free servers there, or
+local `stdio` servers you run for everyone). Each user adds their own servers on top of it in the
+web recorder (**Settings → the target → MCP servers (JSON)**) or with the API:
+
+```json
+{
+  "mcpServers": {
+    "notes": {
+      "type": "http",
+      "url": "https://notes.example.com/mcp",
+      "headers": { "Authorization": "Bearer <your token>" }
+    }
+  }
+}
+```
+
+- Only remote servers: `type` `http` or `sse`, an `https://` URL and optional string `headers`;
+  no `command` (stdio) entries. At most 20 servers and 16 KB; names are letters, digits, `_` and
+  `-`; `springbud` is reserved for [connected apps](#connected-apps).
+- Stored per user and target in the database, encrypted with `SECRETS_KEY` (AES-256-GCM, bound to
+  the user and target); without `SECRETS_KEY`, saving answers 409. Deleting the user deletes them.
+- For each of your runs the server merges the default with yours (yours replace default servers
+  of the same name) and hands the result to the launcher on stdin, never on a command line; the
+  launcher writes it to `agent-home/u<id>/.springbud/mcp.json` (mode 600, your account only) and
+  passes that file instead of the default. Other users' runs never see it, and an agent run
+  without your servers removes the file.
+- With `mcpConfig` set, `--strict-mcp-config` applies as before: only the merged servers (and
+  connected apps) are loaded. Without it, your servers are added to your CLI's own config.
+- Only you can read or change your servers: admins have no access to them.
+
 ### Webhooks
 
 A webhook target receives a `POST` with a JSON body:
@@ -504,6 +539,7 @@ on the data of that device's user only.
 | `POST /v1/notes/:id/approve` · `/reject` · `/retry` | resolve an approval (the note's user or an admin), retry a failed note |
 | `GET /v1/events`                           | Server-Sent Events: `note` events with your full notes      |
 | `GET /v1/targets` · `POST /v1/targets/:id/mode` `{mode}` · `POST /v1/targets/:id/enabled` `{enabled}` · `POST /v1/targets/:id/reset` | targets, your conversation mode and whether the target is on for you |
+| `GET /v1/targets/:id/mcp` · `PUT` `{mcpServers}` · `DELETE` | your own MCP servers for a Claude Code target: `{hasDefault, override}` (`override` is your config or `null`); 404 for other targets, 409 without `SECRETS_KEY` |
 | `GET /v1/devices` · `DELETE /v1/devices/:id` | your paired devices                                       |
 | `POST /v1/devices/companion` `{name}`      | a new device and token for your own user (an Apple Watch paired through its iPhone); 201, same response as `/v1/pair`; 10 an hour per user |
 | `POST /v1/devices/push-token` `{token, environment, topic}` · `DELETE` | store or clear this device's APNs token (hex, 64–200 chars; `development`/`production`; the app's bundle id); 204. Reserved for push notifications from the Apple apps: nothing sends them yet |

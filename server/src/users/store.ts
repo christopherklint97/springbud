@@ -322,6 +322,7 @@ export function deleteUserRows(
 			"conversations",
 			"user_settings",
 			"usage_daily",
+			"mcp_overrides",
 		])
 			db.query(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
 		db.query("DELETE FROM users WHERE id = ?").run(id);

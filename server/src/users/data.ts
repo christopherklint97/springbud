@@ -2,6 +2,7 @@
 // scoped by the user's id. The HTTP layer only reaches notes, devices, conversations, settings
 // and usage through a UserData; connected apps through AppGateway.forUser.
 import type { Database } from "bun:sqlite";
+import type { SecretBox } from "../apps/crypto.ts";
 import {
 	createDevice,
 	type Device,
@@ -27,6 +28,12 @@ import {
 	setTargetEnabled,
 	targetEnabled,
 } from "../targets/conversation.ts";
+import {
+	clearMcpOverride,
+	getMcpOverride,
+	type McpOverride,
+	setMcpOverride,
+} from "../targets/mcp.ts";
 import type { User } from "./store.ts";
 
 export type Usage = { day: string; notes: number; costUsd: number };
@@ -106,6 +113,24 @@ export class UserData {
 
 	setTargetEnabled(targetId: string, enabled: boolean): void {
 		setTargetEnabled(this.db, this.id, targetId, enabled);
+	}
+
+	/** The user's own MCP servers for a Claude Code target (sealed with SECRETS_KEY). */
+	mcpOverride(box: SecretBox | null, targetId: string): McpOverride | null {
+		return getMcpOverride(this.db, box, this.id, targetId);
+	}
+
+	setMcpOverride(
+		box: SecretBox | null,
+		targetId: string,
+		config: McpOverride,
+		now = Date.now(),
+	): void {
+		setMcpOverride(this.db, box, this.id, targetId, config, now);
+	}
+
+	clearMcpOverride(targetId: string): boolean {
+		return clearMcpOverride(this.db, this.id, targetId);
 	}
 
 	/** The installation's targets this user has on. */
