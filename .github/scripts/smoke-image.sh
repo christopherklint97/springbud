@@ -206,6 +206,11 @@ docker exec "$name" bun scripts/users.ts delete smoke2 --yes | grep -q 'Deleted'
 if as_root test -e /agent-home/u2; then fail "u2 home left behind"; fi
 if as_root id sb-u2 >/dev/null 2>&1; then fail "sb-u2 account left behind"; fi
 
+echo "== invite list CLI"
+docker exec "$name" bun scripts/invites.ts add smoke@example.com | grep -q 'Invited' || fail "invite add"
+docker exec "$name" bun scripts/invites.ts list | grep -q 'smoke@example.com' || fail "invite list"
+docker exec "$name" bun scripts/invites.ts remove smoke@example.com >/dev/null || fail "invite remove"
+
 echo "== restart keeps the accounts and uids"
 docker restart "$name" >/dev/null
 for _ in $(seq 1 30); do

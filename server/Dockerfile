@@ -91,7 +91,7 @@ COPY --from=web /app/dist/web ./dist/web
 COPY package.json tsconfig.json ./
 COPY migrations ./migrations
 COPY src ./src
-COPY scripts/pair.ts scripts/devices.ts scripts/users.ts ./scripts/
+COPY scripts/pair.ts scripts/devices.ts scripts/users.ts scripts/invites.ts ./scripts/
 USER bun
 EXPOSE 3310
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
