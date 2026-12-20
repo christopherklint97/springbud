@@ -67,7 +67,8 @@ export function toolCall(
 
 /** Scripted model: `route` decides each router call, transcription returns `transcript`. */
 export class FakeModel implements ModelClient {
-	calls: { model: string; system: string; user: string }[] = [];
+	calls: { model: string; system: string; user: string; tools: string[] }[] =
+		[];
 	transcript = "Lägg till smör på inköpslistan";
 	transcribeFails = false;
 	route: (user: string) => ChatResult = () => ({
@@ -79,7 +80,8 @@ export class FakeModel implements ModelClient {
 		const system = String(opts.messages[0]?.content ?? "");
 		const userContent = opts.messages[1]?.content;
 		const user = typeof userContent === "string" ? userContent : "[audio]";
-		this.calls.push({ model: opts.model, system, user });
+		const tools = (opts.tools ?? []).map((t) => t.function.name);
+		this.calls.push({ model: opts.model, system, user, tools });
 		if (user === "[audio]") {
 			if (this.transcribeFails) throw new Error("audio model down");
 			return { content: this.transcript, toolCalls: [] };

@@ -65,6 +65,19 @@ describe("router", () => {
 		expect(model.calls[0]?.system).toContain("Europe/Stockholm");
 	});
 
+	test("a target picked on the device is the only tool offered", async () => {
+		const model = new FakeModel();
+		const other = { ...WEBHOOK, id: "other" };
+		await route(model, testEnv(), {
+			transcript: "x",
+			language: null,
+			targets: [WEBHOOK, other],
+			requestedTarget: "home",
+		});
+		expect(model.calls[0]?.tools).toEqual(["handoff_home"]);
+		expect(model.calls[0]?.system).toContain('picked the target "home"');
+	});
+
 	test("an unknown tool is an error, not a hand-off", async () => {
 		const model = new FakeModel();
 		model.route = () => ({
@@ -79,5 +92,38 @@ describe("router", () => {
 				requestedTarget: null,
 			}),
 		).rejects.toThrow(/unknown tool/);
+	});
+});
+
+describe("OpenRouter requests", () => {
+	test("only parameters every tool-capable endpoint accepts", async () => {
+		const { OpenRouterClient } = await import("../src/router/openrouter.ts");
+		const original = globalThis.fetch;
+		let sent: Record<string, unknown> = {};
+		globalThis.fetch = (async (_url: string, init: RequestInit) => {
+			sent = JSON.parse(String(init.body));
+			return Response.json({ choices: [{ message: { content: "hi" } }] });
+		}) as unknown as typeof fetch;
+		try {
+			const client = new OpenRouterClient(testEnv({ OPENROUTER_API_KEY: "k" }));
+			await client.chat({
+				model: "m",
+				messages: [{ role: "user", content: "x" }],
+				tools: [
+					{
+						type: "function",
+						function: { name: "t", description: "d", parameters: {} },
+					},
+				],
+			});
+		} finally {
+			globalThis.fetch = original;
+		}
+		expect(sent).not.toHaveProperty("temperature");
+		expect(sent).not.toHaveProperty("parallel_tool_calls");
+		expect(sent.provider).toEqual({
+			require_parameters: true,
+			data_collection: "deny",
+		});
 	});
 });
