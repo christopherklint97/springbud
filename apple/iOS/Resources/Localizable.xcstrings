@@ -81,6 +81,9 @@
         }
       }
     },
+    "ABCD-1234": {
+      "shouldTranslate": false
+    },
     "Address": {
       "localizations": {
         "sv": {
@@ -337,16 +340,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Installerad"
-          }
-        }
-      }
-    },
-    "iPhone": {
-      "localizations": {
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "iPhone"
           }
         }
       }
@@ -781,22 +774,22 @@
         }
       }
     },
-    "Scan pairing QR code": {
-      "localizations": {
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Skanna parkopplingens QR-kod"
-          }
-        }
-      }
-    },
     "Scan QR code": {
       "localizations": {
         "sv": {
           "stringUnit": {
             "state": "translated",
             "value": "Skanna QR-kod"
+          }
+        }
+      }
+    },
+    "Scan pairing QR code": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanna parkopplingens QR-kod"
           }
         }
       }
@@ -1391,16 +1384,6 @@
         }
       }
     },
-    "your server": {
-      "localizations": {
-        "sv": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "din server"
-          }
-        }
-      }
-    },
     "Your server": {
       "localizations": {
         "sv": {
@@ -1417,6 +1400,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "Servern går inte att nå."
+          }
+        }
+      }
+    },
+    "https://springbud.example.com": {
+      "shouldTranslate": false
+    },
+    "iPhone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone"
+          }
+        }
+      }
+    },
+    "your server": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "din server"
           }
         }
       }

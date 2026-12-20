@@ -19,7 +19,9 @@ for path in glob.glob(sys.argv[1] + "/*.xcloc/Localized Contents/*.xliff"):
         for unit in file.iter("{urn:oasis:names:tc:xliff:document:1.2}trans-unit"):
             source = (unit.findtext("x:source", default="", namespaces=ns) or "").strip()
             # Names that stay the same in every language.
-            if unit.get("translate") == "no" or source in ("Springbud", "AGPL-3.0", "") or source.startswith("$("):
+            # CFBundleName is the product name; the visible name is CFBundleDisplayName.
+            if unit.get("translate") == "no" or unit.get("id") == "CFBundleName" \
+                    or source in ("Springbud", "AGPL-3.0", "") or source.startswith("$("):
                 continue
             target = unit.find("x:target", ns)
             if target is None or (target.get("state") or "") in ("new", "needs-translation") or not (target.text or "").strip():
