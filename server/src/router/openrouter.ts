@@ -68,7 +68,9 @@ export class OpenRouterClient implements ModelClient {
 		const body: Record<string, unknown> = {
 			model: opts.model,
 			messages: opts.messages,
-			temperature: 0,
+			// No temperature or parallel_tool_calls: with require_parameters, current Anthropic
+			// models on OpenRouter have no endpoint that accepts them. The router uses only the
+			// first tool call.
 			max_tokens: opts.maxTokens ?? 800,
 			provider: {
 				require_parameters: true,
@@ -79,7 +81,6 @@ export class OpenRouterClient implements ModelClient {
 		if (opts.tools?.length) {
 			body.tools = opts.tools;
 			body.tool_choice = opts.toolChoice ?? "auto";
-			body.parallel_tool_calls = false;
 		}
 		const res = await fetch(
 			`${this.env.OPENROUTER_BASE_URL}/chat/completions`,

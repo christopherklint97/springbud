@@ -125,7 +125,14 @@ export async function route(
 	const res = await client.chat({
 		model: env.ROUTER_MODEL,
 		messages: [
-			{ role: "system", content: systemPrompt(targets, now, env.TIMEZONE) },
+			{
+				role: "system",
+				content:
+					systemPrompt(targets, now, env.TIMEZONE) +
+					(input.requestedTarget && targets.length
+						? `\n- The user picked the target "${targets[0]?.id}" for this note on their device. Hand the note off to it, even if it seems unclear (the target can ask back); answer yourself only if the note is empty.`
+						: ""),
+			},
 			{ role: "user", content: wrapNote(input.transcript, input.language) },
 		],
 		tools: targets.map(toolFor),
