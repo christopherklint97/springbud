@@ -25,10 +25,8 @@ struct SettingsView: View {
                             Task { await model.unpair() }
                         }
                     }
-                    if model.paired?.isAdmin == true {
-                        NavigationLink(value: AppModel.SettingsRoute.connections) {
-                            Label("Connections", systemImage: "puzzlepiece.extension")
-                        }
+                    NavigationLink(value: AppModel.SettingsRoute.connections) {
+                        Label("Connections", systemImage: "puzzlepiece.extension")
                     }
                 }
 

@@ -171,8 +171,18 @@ public struct PairResponse: Codable, Sendable {
 
 /// `GET /v1/me` response.
 public struct MeResponse: Codable, Sendable {
+    public struct User: Codable, Sendable, Hashable {
+        public var name: String?
+        public var isAdmin: Bool?
+    }
+
     public var device: DeviceRef?
+    public var user: User?
+    /// Older servers (one user per server) put the admin flag here.
     public var isAdmin: Bool?
+
+    /// Whether this device's user is an admin of the server.
+    public var admin: Bool { user?.isAdmin ?? isAdmin ?? false }
 }
 
 /// A target from `GET /v1/targets`.

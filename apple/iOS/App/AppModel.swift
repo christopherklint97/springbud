@@ -303,7 +303,10 @@ final class AppModel {
             let page = try await client.notes(limit: 100)
             for note in page.notes { apply(note, notify: false) }
             needsPairing = false
-            if let admin = try? await client.me().isAdmin { credentials.setAdmin(admin); paired = credentials.state }
+            if let me = try? await client.me() {
+                credentials.setAdmin(me.admin)
+                paired = credentials.state
+            }
         } catch APIError.unauthorized {
             needsPairing = true
         } catch {}
