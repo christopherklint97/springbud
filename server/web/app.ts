@@ -1,3 +1,4 @@
+import { loadAgents, renderAgents, type Ui } from "./connections.ts";
 import { type Lang, STRINGS, type Strings } from "./i18n.ts";
 import {
 	type Recording,
@@ -35,6 +36,7 @@ const state = {
 	currentId: null as string | null,
 	lastSync: 0,
 	connected: false,
+	isAdmin: false,
 };
 let t: Strings = STRINGS[state.lang];
 const recorder = new VoiceRecorder();
@@ -158,6 +160,8 @@ function upsert(note: Note, draw = true): void {
 		renderCurrent();
 	}
 }
+
+const ui: Ui = { t: () => t, h, api, flash };
 
 // --- recording ----------------------------------------------------------------------------
 async function onRecordTap(): Promise<void> {
@@ -571,6 +575,19 @@ function mainView(): HTMLElement {
 			h("h2", {}, t.history),
 			h("ul", { id: "history-list", class: "history" }),
 		),
+		state.isAdmin &&
+			h(
+				"details",
+				{
+					class: "settings",
+					id: "connections",
+					ontoggle: (e) => {
+						if ((e.target as HTMLDetailsElement).open) void loadAgents(ui);
+					},
+				},
+				h("summary", {}, t.connections),
+				h("div", { id: "agents" }),
+			),
 		h(
 			"details",
 			{ class: "settings" },
@@ -613,6 +630,7 @@ function render(): void {
 	renderSettings();
 	renderHistory();
 	renderCurrent();
+	if (state.isAdmin) renderAgents(ui);
 }
 
 async function boot(): Promise<void> {
@@ -634,6 +652,11 @@ async function start(): Promise<void> {
 	render();
 	if (!state.token) return;
 	try {
+		const me = await api<{ isAdmin?: boolean }>("/v1/me");
+		if (Boolean(me.isAdmin) !== state.isAdmin) {
+			state.isAdmin = Boolean(me.isAdmin);
+			render();
+		}
 		state.targets = (await api<{ targets: Target[] }>("/v1/targets")).targets;
 		renderSettings();
 	} catch {}

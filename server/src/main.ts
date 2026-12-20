@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
 import { loadEnv, loadTargets } from "./config.ts";
+import { AgentConnections } from "./connections/agents.ts";
 import { openDb } from "./db.ts";
 import { createApp } from "./http/app.ts";
 import { log } from "./log.ts";
@@ -33,6 +34,15 @@ const version =
 	process.env.SPRINGBUD_VERSION ||
 	(pkg as { version?: string }).version ||
 	"dev";
+const agents = new AgentConnections({
+	bins: {
+		claude: Bun.which("claude") ?? "claude",
+		codex: Bun.which("codex") ?? "codex",
+	},
+	agentHome: env.AGENT_HOME,
+	timeZone: env.TIMEZONE,
+	runAs: env.AGENT_USER || undefined,
+});
 const app = createApp({
 	db,
 	env,
@@ -41,6 +51,7 @@ const app = createApp({
 	events,
 	webDir: join(import.meta.dir, "..", "dist", "web"),
 	version,
+	agents,
 });
 
 const server = Bun.serve({
@@ -79,6 +90,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
 	process.on(sig, () => {
 		log.info("shutting down", { signal: sig });
 		pipeline.stop();
+		agents.stopAll();
 		server.stop();
 		db.close();
 		process.exit(0);

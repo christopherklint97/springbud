@@ -323,3 +323,53 @@ form.card button {
 	margin-top: 1rem;
 	width: 100%;
 }
+
+.settings h3 {
+	font-size: 1rem;
+	margin: 1rem 0 0.25rem;
+}
+
+.ok {
+	color: var(--accent);
+	margin: 0.25rem 0;
+}
+
+a.button {
+	display: inline-flex;
+	align-items: center;
+	min-height: 44px;
+	padding: 0.5rem 1rem;
+	border-radius: 0.75rem;
+	border: 1px solid var(--line);
+	background: var(--card);
+	color: inherit;
+	text-decoration: none;
+}
+
+a.button.primary {
+	background: var(--accent);
+	color: var(--accent-fg);
+	border-color: var(--accent);
+}
+
+button.danger-inline {
+	color: var(--rec);
+}
+
+.login {
+	margin-top: 0.5rem;
+	padding: 0.75rem;
+	border: 1px solid var(--line);
+	border-radius: 0.75rem;
+	background: var(--card);
+}
+
+.device-code {
+	font:
+		600 1.5rem / 1.2 ui-monospace,
+		"SF Mono",
+		Menlo,
+		monospace;
+	letter-spacing: 0.08em;
+	user-select: all;
+}
