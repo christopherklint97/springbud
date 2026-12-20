@@ -220,6 +220,16 @@ const envSchema = z.object({
 
 	PAIRING_CODE_TTL_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
 
+	/**
+	 * Invite-only sign-in by email: codes are sent with Resend (RESEND_API_KEY) from EMAIL_FROM,
+	 * e.g. "Springbud <springbud@example.com>". Without them email sign-in is off (pairing codes
+	 * still work). EMAIL_OUTBOX writes the mails to a file instead (development); NODE_ENV=test
+	 * always does, and never calls Resend.
+	 */
+	RESEND_API_KEY: z.string().default(""),
+	EMAIL_FROM: z.string().default(""),
+	EMAIL_OUTBOX: z.string().default(""),
+
 	/** Key for app tokens at rest: 64 hex characters (or base64 of 32 bytes). Empty disables apps. */
 	SECRETS_KEY: z.string().default(""),
 	/** Loopback port of the MCP endpoint the agent CLIs use for connected apps. */

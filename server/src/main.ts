@@ -6,6 +6,7 @@ import { createProxy } from "./apps/proxy.ts";
 import { loadEnv, loadTargets } from "./config.ts";
 import { AgentConnections } from "./connections/agents.ts";
 import { openDb } from "./db.ts";
+import { mailerFromEnv } from "./email/mailer.ts";
 import { createApp } from "./http/app.ts";
 import { log } from "./log.ts";
 import { ensureAudioDir } from "./notes/audio.ts";
@@ -80,6 +81,8 @@ const apps = new AppGateway({
 	appReturnUrl: env.APP_RETURN_URL,
 });
 apps.resealLegacy();
+const notifier = Notifier.fromEnv(env);
+const mailer = mailerFromEnv(env);
 const pipeline = new Pipeline({
 	db,
 	env,
@@ -88,7 +91,7 @@ const pipeline = new Pipeline({
 	runnerFor: (t) =>
 		runners.get(t.id) ?? createRunner(t, env, process.env, launch),
 	events,
-	notifier: Notifier.fromEnv(env),
+	notifier,
 	apps,
 	box,
 	account: (id) => accounts.account(id),
@@ -111,6 +114,8 @@ const app = createApp({
 	agents,
 	apps,
 	box,
+	mailer,
+	notifier,
 });
 
 const server = Bun.serve({
@@ -165,6 +170,7 @@ log.info("springbud started", {
 	openrouter: Boolean(env.OPENROUTER_API_KEY),
 	ntfy: Boolean(env.NTFY_URL),
 	apps: apps.enabled,
+	emailSignIn: mailer?.name ?? "off",
 	isolation: env.AGENT_ISOLATION,
 	egress: accounts.isolated ? env.AGENT_EGRESS : "n/a",
 });

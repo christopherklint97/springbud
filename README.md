@@ -357,6 +357,43 @@ docker compose exec app bun scripts/devices.ts list [--user <name>]
 docker compose exec app bun scripts/devices.ts revoke <id or prefix>
 ```
 
+### Sign in by email (invite only)
+
+People can also sign in with a 6-digit code sent to their email, instead of a pairing code. Only
+addresses on the invite list get a code; the first sign-in of an invited address creates that
+person's user, with their own agent account, exactly like **Add person**, and with the same daily
+limits. Admins manage the list in **Settings → Household** (add, remove, and approve or deny
+access requests with one tap) or on the server:
+
+```sh
+docker compose exec app bun scripts/invites.ts list
+docker compose exec app bun scripts/invites.ts add <email>
+docker compose exec app bun scripts/invites.ts remove <email>       # a user who joined stays
+docker compose exec app bun scripts/invites.ts approve <email>      # an access request
+docker compose exec app bun scripts/invites.ts deny <email>
+```
+
+The web recorder opens on the sign-in screen when the browser has no device token: email, then
+code. **Have a pairing code?** leads to the pairing form, which keeps working as before. An
+address that is not invited becomes an access request, and every admin with a push topic gets a
+notification (without the address). The answer to the person is the same whether the address is
+invited, already registered, waiting for approval, denied or unknown ("if this address is
+invited, a code is on its way; if not, your request has been sent"), and it never waits for the
+email to go out. Codes are stored as salted hashes, work once, for 10 minutes and at most 5
+attempts (compared in constant time). Rate limits: 10 code requests per IP per 15 minutes, 5 per
+address per hour, 200 per hour in total; 20 wrong codes per IP per 15 minutes. A successful
+sign-in creates a device token like pairing does, so everything else works the same.
+
+Existing users add an address to sign in with under **Settings → Email sign-in**: it takes
+effect once they enter the code sent to it. Deleting a user also removes their invite.
+
+Email goes out through [Resend](https://resend.com): set `RESEND_API_KEY` and `EMAIL_FROM` (a
+sender on a domain verified in Resend, e.g. `Springbud <springbud@example.com>`). Without them,
+email sign-in is off and only pairing codes work. With `NODE_ENV=test` (the test suites) mails go
+to an outbox file (`EMAIL_OUTBOX`, default `<DATA_DIR>/outbox.jsonl`, mode 600) and Resend is
+never called; `EMAIL_OUTBOX` alone does the same in development. Addresses are kept only in the
+database: logs contain neither addresses nor codes.
+
 ### Household
 
 A new installation has one user, `owner`, who is an admin; an installation from before
@@ -527,12 +564,15 @@ contain no transcripts, results or secrets.
 
 ## API
 
-All endpoints except pairing and `/healthz` need `Authorization: Bearer <device token>`, and work
+All endpoints except pairing, email sign-in and `/healthz` need `Authorization: Bearer <device token>`, and work
 on the data of that device's user only.
 
 | Method & path                              | Purpose                                                     |
 | ------------------------------------------ | ----------------------------------------------------------- |
 | `POST /v1/pair` `{code, name}`             | exchange a pairing code for a device token                  |
+| `GET /v1/signin`                           | `{email}`: whether this server sends sign-in codes (no device token needed) |
+| `POST /v1/signin/email` `{email, lang?}`   | ask for a sign-in code: always `202 {status: "sent"}` (an address that is not invited becomes an access request); 429 past the rate limits |
+| `POST /v1/signin/verify` `{email, code, name?}` | exchange the emailed code for a device token (201, like `/v1/pair`, plus `created` for a new user); every failure is `400 invalid_code` |
 | `POST /v1/notes`                           | multipart `audio` (m4a, webm, ogg, wav, mp3; ≤ 2 MB) and/or `transcript`, `language` (`sv`/`en`), `target`, `durationMs`; `Idempotency-Key` header required (per user: the same key from another of your devices is the same note). 202, or 200 with `duplicate: true` on a retry |
 | `GET /v1/notes?since=<ms or ISO>`          | history, newest first                                       |
 | `GET /v1/notes/:id`                        | one note                                                    |
@@ -545,6 +585,9 @@ on the data of that device's user only.
 | `POST /v1/devices/push-token` `{token, environment, topic}` · `DELETE` | store or clear this device's APNs token (hex, 64–200 chars; `development`/`production`; the app's bundle id); 204. Reserved for push notifications from the Apple apps: nothing sends them yet |
 | `GET /v1/me`                               | this device, its user (name, admin), today's usage and limits, and the user's `ntfyUrl` |
 | `PATCH /v1/me` `{ntfyUrl}`                 | set (topic name or https URL) or clear (`null`) the user's own ntfy topic |
+| `POST /v1/me/email` `{email, lang?}` · `POST /v1/me/email/verify` `{email, code}` · `DELETE /v1/me/email` | your own sign-in address: send a code to it, confirm it, remove it |
+| `GET /v1/invites` · `POST /v1/invites` `{email}` · `POST /v1/invites/remove` `{email}` | admin: the invite list and waiting access requests · invite · remove |
+| `POST /v1/invites/approve` `{email}` · `POST /v1/invites/deny` `{email}` | admin: approve (onto the invite list) or deny an access request |
 | `GET /v1/connections/agents`               | sign-in status of your agent CLIs                           |
 | `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | start (`claude`: `subscription` or `console`; `codex`), poll or cancel your CLI sign-in |
 | `POST /v1/connections/agents/:cli/login/code` `{code}` | paste the code back to the Claude CLI            |
