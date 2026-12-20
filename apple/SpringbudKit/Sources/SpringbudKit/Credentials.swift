@@ -95,6 +95,13 @@ public struct PairedServer: Sendable, Equatable {
     public var deviceID: String?
     public var deviceName: String?
     public var isAdmin: Bool
+
+    public init(serverURL: URL, deviceID: String? = nil, deviceName: String? = nil, isAdmin: Bool = false) {
+        self.serverURL = serverURL
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.isAdmin = isAdmin
+    }
 }
 
 /// Reads and writes the pairing. The server URL and device id are not secret and live in

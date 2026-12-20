@@ -22,6 +22,17 @@ import Testing
         #expect(body == ["code": "ABCD1234", "name": "iPhone"])
     }
 
+    @Test(arguments: [
+        (#"{"device":{"id":"d1"},"user":{"id":2,"name":"Sam","isAdmin":false}}"#, false),
+        (#"{"device":{"id":"d1"},"user":{"id":1,"name":"Alex","isAdmin":true,"account":"x"},"usage":{}}"#, true),
+        (#"{"device":{"id":"d1"},"isAdmin":true}"#, true),
+    ])
+    func meReadsTheAdminFlag(json: String, admin: Bool) async throws {
+        let mock = MockTransport { _, _ in (200, Data(json.utf8), [:]) }
+        let me = try await APIClient(baseURL: base, token: "t", transport: mock).me()
+        #expect(me.admin == admin)
+    }
+
     @Test func sendsBearerTokenAndSinceInMilliseconds() async throws {
         let mock = MockTransport { _, _ in
             (200, Data(#"{"notes":[],"now":"2026-12-20T12:00:00.000Z"}"#.utf8), [:])

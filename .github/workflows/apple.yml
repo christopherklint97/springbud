@@ -43,6 +43,7 @@ jobs:
         working-directory: apple/SpringbudKit
         run: swift test 2>&1 | xcbeautify --renderer github-actions
       - name: Build iPhone and watch apps, run app unit tests
+        id: build
         run: |
           set -o pipefail
           xcodebuild test \
@@ -50,7 +51,11 @@ jobs:
             -destination 'platform=iOS Simulator,name=iPhone 17,OS=latest' \
             -derivedDataPath build/dd -resultBundlePath build/tests.xcresult \
             CODE_SIGNING_ALLOWED=NO | xcbeautify --renderer github-actions
+      - name: Swedish strings
+        run: scripts/check-strings.sh
       - name: Screenshots
+        # Also after a missing translation, to see the screens.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: scripts/screenshots.sh build/dd build/screenshots
       - name: Upload screenshots
         if: always()

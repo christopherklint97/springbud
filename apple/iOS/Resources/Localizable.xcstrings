@@ -1,0 +1,1432 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "%lld recordings haven't reached your server yet. They will be sent automatically.": {
+      "localizations": {
+        "sv": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld inspelning har inte nått servern än. Den skickas automatiskt."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld inspelningar har inte nått servern än. De skickas automatiskt."
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld recording hasn't reached your server yet. It will be sent automatically."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld recordings haven't reached your server yet. They will be sent automatically."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld waiting to send. They go out automatically when your server can be reached.": {
+      "localizations": {
+        "sv": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld väntar på att skickas. Den går iväg automatiskt när servern går att nå."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld väntar på att skickas. De går iväg automatiskt när servern går att nå."
+                }
+              }
+            }
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld waiting to send. It goes out automatically when your server can be reached."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld waiting to send. They go out automatically when your server can be reached."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "ABCD-1234": {
+      "shouldTranslate": false
+    },
+    "Address": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adress"
+          }
+        }
+      }
+    },
+    "Agent": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent"
+          }
+        }
+      }
+    },
+    "Apple Watch": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple Watch"
+          }
+        }
+      }
+    },
+    "Approve": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Godkänn"
+          }
+        }
+      }
+    },
+    "Automatic": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatiskt"
+          }
+        }
+      }
+    },
+    "By default your server deletes the audio as soon as the note has been handled. The text, summary and result stay in your history.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Som standard raderar servern ljudet så fort anteckningen är hanterad. Texten, sammanfattningen och resultatet finns kvar i historiken."
+          }
+        }
+      }
+    },
+    "Camera not available": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kameran är inte tillgänglig"
+          }
+        }
+      }
+    },
+    "Can't reach %@. Check the address and your connection.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Når inte %@. Kontrollera adressen och din uppkoppling."
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avbryt"
+          }
+        }
+      }
+    },
+    "Check the pairing code.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontrollera parkopplingskoden."
+          }
+        }
+      }
+    },
+    "Check the server address. It should start with https://.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kontrollera serveradressen. Den ska börja med https://."
+          }
+        }
+      }
+    },
+    "Connections": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kopplingar"
+          }
+        }
+      }
+    },
+    "Continue": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fortsätt"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radera"
+          }
+        }
+      }
+    },
+    "Delete recording": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Radera inspelningen"
+          }
+        }
+      }
+    },
+    "Deleted when done": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Raderas när det är klart"
+          }
+        }
+      }
+    },
+    "Discard": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Släng"
+          }
+        }
+      }
+    },
+    "Done": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Klart"
+          }
+        }
+      }
+    },
+    "Download": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hämta"
+          }
+        }
+      }
+    },
+    "English": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Engelska"
+          }
+        }
+      }
+    },
+    "Failed": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Misslyckades"
+          }
+        }
+      }
+    },
+    "From": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Från"
+          }
+        }
+      }
+    },
+    "Get started": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kom igång"
+          }
+        }
+      }
+    },
+    "History": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Historik"
+          }
+        }
+      }
+    },
+    "If a speech model is installed (Settings → Transcription), the words are recognised on this iPhone and nothing leaves it for that step. Otherwise your server transcribes the audio.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Om en talmodell är installerad (Inställningar → Transkribering) känns orden igen på den här iPhonen och inget lämnar den i det steget. Annars transkriberar servern ljudet."
+          }
+        }
+      }
+    },
+    "Installed": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installerad"
+          }
+        }
+      }
+    },
+    "Listening…": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lyssnar …"
+          }
+        }
+      }
+    },
+    "Microphone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mikrofon"
+          }
+        }
+      }
+    },
+    "Needed to record notes. Springbud only listens after you start a recording.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Behövs för att spela in anteckningar. Springbud lyssnar bara när du har startat en inspelning."
+          }
+        }
+      }
+    },
+    "Needs approval": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Behöver godkännas"
+          }
+        }
+      }
+    },
+    "Needs you": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Behöver dig"
+          }
+        }
+      }
+    },
+    "Needs your approval": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Behöver ditt godkännande"
+          }
+        }
+      }
+    },
+    "No notes yet": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inga anteckningar än"
+          }
+        }
+      }
+    },
+    "Not available": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inte tillgänglig"
+          }
+        }
+      }
+    },
+    "Not paired": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inte parkopplad"
+          }
+        }
+      }
+    },
+    "Not transcribed yet.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inte transkriberad än."
+          }
+        }
+      }
+    },
+    "Note not found": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anteckningen hittades inte"
+          }
+        }
+      }
+    },
+    "Nothing heard. Not sent.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inget hördes. Inte skickat."
+          }
+        }
+      }
+    },
+    "Notifications": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notiser"
+          }
+        }
+      }
+    },
+    "OK": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OK"
+          }
+        }
+      }
+    },
+    "On the server": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På servern"
+          }
+        }
+      }
+    },
+    "On this iPhone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På den här iPhonen"
+          }
+        }
+      }
+    },
+    "On this iPhone, speech is turned into text before anything is sent, and the audio goes along so your server can check it. Automatic tries Swedish and English and keeps the clearer result. If no speech model is installed, your server transcribes the audio.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "På den här iPhonen blir talet text innan något skickas, och ljudet följer med så att servern kan kontrollera det. Automatiskt provar svenska och engelska och behåller det tydligaste resultatet. Om ingen talmodell är installerad transkriberar servern ljudet."
+          }
+        }
+      }
+    },
+    "On your server's web page, open Settings → Pair a device.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna Inställningar → Parkoppla en enhet på serverns webbsida."
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna"
+          }
+        }
+      }
+    },
+    "Or type the address and code": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Eller skriv in adress och kod"
+          }
+        }
+      }
+    },
+    "Pair": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkoppla"
+          }
+        }
+      }
+    },
+    "Pair again": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkoppla igen"
+          }
+        }
+      }
+    },
+    "Pair with your server": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkoppla servern"
+          }
+        }
+      }
+    },
+    "Paired with %@": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkopplad med %@"
+          }
+        }
+      }
+    },
+    "Pairing code": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkopplingskod"
+          }
+        }
+      }
+    },
+    "Pairing failed. Try again.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkopplingen misslyckades. Försök igen."
+          }
+        }
+      }
+    },
+    "Pause length": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausens längd"
+          }
+        }
+      }
+    },
+    "Pause length: %@ s": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pausens längd: %@ s"
+          }
+        }
+      }
+    },
+    "Preparing…": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Förbereder …"
+          }
+        }
+      }
+    },
+    "Recent": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Senaste"
+          }
+        }
+      }
+    },
+    "Record a note": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spela in en anteckning"
+          }
+        }
+      }
+    },
+    "Recorded": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelad"
+          }
+        }
+      }
+    },
+    "Recording": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spelar in"
+          }
+        }
+      }
+    },
+    "Recording couldn't start. Try again.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningen kunde inte starta. Försök igen."
+          }
+        }
+      }
+    },
+    "Recording never stops before you have started speaking. Clips with no speech are not sent.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningen stannar aldrig innan du har börjat prata. Klipp utan tal skickas inte."
+          }
+        }
+      }
+    },
+    "Recording time %@": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningstid %@"
+          }
+        }
+      }
+    },
+    "Recordings go only to the server you paired with: %@. Springbud has no servers of its own, no accounts and no analytics.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningar går bara till servern du har parkopplat med: %@. Springbud har inga egna servrar, inga konton och ingen analys."
+          }
+        }
+      }
+    },
+    "Recordings waiting": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningar väntar"
+          }
+        }
+      }
+    },
+    "Reject": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvisa"
+          }
+        }
+      }
+    },
+    "Rejected": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Avvisad"
+          }
+        }
+      }
+    },
+    "Result": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resultat"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Försök igen"
+          }
+        }
+      }
+    },
+    "Say what you need. Your own server turns it into a task for your agents, and asks before anything risky.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Säg vad du behöver. Din egen server gör det till en uppgift för dina agenter och frågar innan något riskabelt görs."
+          }
+        }
+      }
+    },
+    "Scan QR code": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanna QR-kod"
+          }
+        }
+      }
+    },
+    "Scan pairing QR code": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanna parkopplingens QR-kod"
+          }
+        }
+      }
+    },
+    "Send again": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skicka igen"
+          }
+        }
+      }
+    },
+    "Send now": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skicka nu"
+          }
+        }
+      }
+    },
+    "Send pairing to Apple Watch": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skicka parkopplingen till Apple Watch"
+          }
+        }
+      }
+    },
+    "Send recording": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skicka inspelning"
+          }
+        }
+      }
+    },
+    "Sending": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skickar"
+          }
+        }
+      }
+    },
+    "Sends what you said to your server.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skickar det du sa till din server."
+          }
+        }
+      }
+    },
+    "Sent": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skickad"
+          }
+        }
+      }
+    },
+    "Sent via iPhone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skickad via iPhone"
+          }
+        }
+      }
+    },
+    "Server": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Server"
+          }
+        }
+      }
+    },
+    "Server address": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Serveradress"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inställningar"
+          }
+        }
+      }
+    },
+    "Siri or Shortcuts": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siri eller Genvägar"
+          }
+        }
+      }
+    },
+    "So you hear when a task is done or needs your approval. Optional.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Så att du får veta när en uppgift är klar eller behöver ditt godkännande. Frivilligt."
+          }
+        }
+      }
+    },
+    "Something went wrong": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Något gick fel"
+          }
+        }
+      }
+    },
+    "Source code": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Källkod"
+          }
+        }
+      }
+    },
+    "Speech models on this iPhone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Talmodeller på den här iPhonen"
+          }
+        }
+      }
+    },
+    "Speech to text": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tal till text"
+          }
+        }
+      }
+    },
+    "Springbud": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Springbud"
+          }
+        }
+      }
+    },
+    "Springbud can't use the microphone. Allow it in Settings → Privacy & Security → Microphone.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Springbud kan inte använda mikrofonen. Tillåt det i Inställningar → Integritet och säkerhet → Mikrofon."
+          }
+        }
+      }
+    },
+    "Springbud only records after you tap record, start a recording from Siri, a shortcut or a control, or record on your Apple Watch. The recording stays in the app until your server confirms it has it, then it is deleted from the iPhone.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Springbud spelar bara in när du trycker på spela in, startar en inspelning från Siri, en genväg eller en reglage, eller spelar in på din Apple Watch. Inspelningen stannar i appen tills servern bekräftat att den har den, sedan raderas den från iPhonen."
+          }
+        }
+      }
+    },
+    "Start using Springbud": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Börja använda Springbud"
+          }
+        }
+      }
+    },
+    "Starts recording. It stops by itself when you pause.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Startar inspelningen. Den stannar av sig själv när du gör en paus."
+          }
+        }
+      }
+    },
+    "Stop and send": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stoppa och skicka"
+          }
+        }
+      }
+    },
+    "Stop when I pause": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stoppa när jag pausar"
+          }
+        }
+      }
+    },
+    "Stops when you pause. Tap to send now.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stannar när du gör en paus. Tryck för att skicka nu."
+          }
+        }
+      }
+    },
+    "Summary": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sammanfattning"
+          }
+        }
+      }
+    },
+    "Swedish": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Svenska"
+          }
+        }
+      }
+    },
+    "Talk": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prata"
+          }
+        }
+      }
+    },
+    "Tap and speak": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tryck och prata"
+          }
+        }
+      }
+    },
+    "Tap to stop and send.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tryck för att stoppa och skicka."
+          }
+        }
+      }
+    },
+    "That code didn't work. Codes expire after a few minutes; make a new one.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koden fungerade inte. Koder går ut efter några minuter, skapa en ny."
+          }
+        }
+      }
+    },
+    "That didn't work. Try again.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det fungerade inte. Försök igen."
+          }
+        }
+      }
+    },
+    "That isn't a Springbud pairing code.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det där är ingen parkopplingskod för Springbud."
+          }
+        }
+      }
+    },
+    "The address of the Springbud server you run, for example https://springbud.example.com.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Adressen till Springbud-servern du kör, till exempel https://springbud.example.com."
+          }
+        }
+      }
+    },
+    "The recording couldn't be saved.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningen kunde inte sparas."
+          }
+        }
+      }
+    },
+    "The recording stays on this iPhone until your server has it.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inspelningen finns kvar på den här iPhonen tills servern har fått den."
+          }
+        }
+      }
+    },
+    "The server forgets this device. Recordings that haven't been sent stay here until you pair again.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servern glömmer den här enheten. Inspelningar som inte har skickats finns kvar här tills du parkopplar igen."
+          }
+        }
+      }
+    },
+    "This device": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här enheten"
+          }
+        }
+      }
+    },
+    "This iPhone isn't paired with your server any more. Recordings are kept until you pair again.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den här iPhonen är inte längre parkopplad med servern. Inspelningarna sparas tills du parkopplar igen."
+          }
+        }
+      }
+    },
+    "Transcription": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Transkribering"
+          }
+        }
+      }
+    },
+    "Try again": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Försök igen"
+          }
+        }
+      }
+    },
+    "Two permissions": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Två behörigheter"
+          }
+        }
+      }
+    },
+    "Type the server address and the code instead, or allow camera access in Settings.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skriv in serveradressen och koden i stället, eller tillåt kameran i Inställningar."
+          }
+        }
+      }
+    },
+    "Unpair": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koppla från"
+          }
+        }
+      }
+    },
+    "Unpair this iPhone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koppla från den här iPhonen"
+          }
+        }
+      }
+    },
+    "Unpair this iPhone?": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Koppla från den här iPhonen?"
+          }
+        }
+      }
+    },
+    "Version %@ (%@)": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Version %@ (%@)"
+          }
+        }
+      }
+    },
+    "Voice note": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Röstanteckning"
+          }
+        }
+      }
+    },
+    "Waiting for your approval": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Väntar på ditt godkännande"
+          }
+        }
+      }
+    },
+    "Waiting to send": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Väntar på att skickas"
+          }
+        }
+      }
+    },
+    "What went wrong": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vad som gick fel"
+          }
+        }
+      }
+    },
+    "What you record shows up here, with what your agent did.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Det du spelar in visas här, tillsammans med vad agenten gjorde."
+          }
+        }
+      }
+    },
+    "What your server sends on": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vad servern skickar vidare"
+          }
+        }
+      }
+    },
+    "When the server transcribes, the audio goes to the speech model your server is set up with. The text of your note goes to the model that decides what to do, and to the agent that does it. A note that already has text from this iPhone is not sent for transcription.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "När servern transkriberar går ljudet till den talmodell som servern är inställd på. Texten i anteckningen går till modellen som avgör vad som ska göras och till agenten som gör det. En anteckning som redan har text från den här iPhonen skickas inte för transkribering."
+          }
+        }
+      }
+    },
+    "Where your audio goes": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vart ditt ljud tar vägen"
+          }
+        }
+      }
+    },
+    "Whoever runs the server decides which models it uses and how long it keeps things. Springbud is open source, so you can check every step.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Den som driver servern bestämmer vilka modeller den använder och hur länge saker sparas. Springbud är öppen källkod, så du kan granska varje steg."
+          }
+        }
+      }
+    },
+    "Without the microphone you can still send typed notes with Siri. You can allow it later in Settings → Privacy & Security → Microphone.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Utan mikrofonen kan du fortfarande skicka skrivna anteckningar med Siri. Du kan tillåta den senare i Inställningar → Integritet och säkerhet → Mikrofon."
+          }
+        }
+      }
+    },
+    "Working": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arbetar"
+          }
+        }
+      }
+    },
+    "You said": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Du sa"
+          }
+        }
+      }
+    },
+    "Your server": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Din server"
+          }
+        }
+      }
+    },
+    "Your server can't be reached.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Servern går inte att nå."
+          }
+        }
+      }
+    },
+    "https://springbud.example.com": {
+      "shouldTranslate": false
+    },
+    "iPhone": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "iPhone"
+          }
+        }
+      }
+    },
+    "your server": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "din server"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

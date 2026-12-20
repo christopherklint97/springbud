@@ -103,7 +103,6 @@ from the iPhone (Watch app → Available Apps), or by itself when automatic app 
 
 The apps post local notifications while they run. Push notifications (APNs) need, in this
 order: the **Push Notifications** capability on the iPhone app id, an APNs key (Keys → **+** →
-Apple Push Notifications service), the server endpoint that stores device push tokens, and the
-server sending pushes with that key. The app already has the registration seam
-(`PushRegistration` in the iPhone app); turning it on is a small change once the server side
-exists.
+Apple Push Notifications service), and the server sending pushes with that key. The server
+already stores each device's push token (`POST /v1/devices/push-token`) and the app already has
+the registration seam (`PushRegistration` in the iPhone app), off until the server sends pushes.
