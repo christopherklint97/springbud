@@ -44,8 +44,10 @@ targets:
       - path: iOS
         excludes:
           - "Support/Info.plist"
+      - path: Shared/Intents
     dependencies:
       - package: SpringbudKit
+      - target: SpringbudWidgets
       - target: SpringbudWatch
     settings:
       base:
@@ -58,10 +60,34 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_NSSupportsLiveActivities: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Springbud records your voice note when you tap record, and sends it to your own server."
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "Springbud can turn your voice note into text on this iPhone before sending it, so the audio needs no transcription elsewhere."
         INFOPLIST_KEY_NSCameraUsageDescription: "Springbud uses the camera only to scan your server's pairing code."
+
+  # Lock Screen and Home Screen widget, the Control, and the Live Activity.
+  SpringbudWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Widgets/iOS
+        excludes:
+          - "Info.plist"
+      - path: Shared/Intents
+    dependencies:
+      - package: SpringbudKit
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SPRINGBUD_APP_ID).widgets
+        INFOPLIST_FILE: Widgets/iOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/iOS/SpringbudWidgets.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET_EXTENSION
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 
   SpringbudWatch:
     type: application
@@ -72,6 +98,7 @@ targets:
           - "Support/Info.plist"
     dependencies:
       - package: SpringbudKit
+      - target: SpringbudWatchWidgets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(SPRINGBUD_APP_ID).watchkitapp
@@ -81,6 +108,25 @@ targets:
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         SKIP_INSTALL: YES
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "Springbud records your voice note when you tap record, and sends it to your own server."
+
+  # Complications and the Smart Stack widget.
+  SpringbudWatchWidgets:
+    type: app-extension
+    platform: watchOS
+    sources:
+      - path: Widgets/Watch
+        excludes:
+          - "Info.plist"
+    dependencies:
+      - package: SpringbudKit
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(SPRINGBUD_APP_ID).watchkitapp.widgets
+        INFOPLIST_FILE: Widgets/Watch/Info.plist
+        CODE_SIGN_ENTITLEMENTS: Widgets/Watch/SpringbudWatchWidgets.entitlements
+        SKIP_INSTALL: YES
 
   SpringbudTests:
     type: bundle.unit-test

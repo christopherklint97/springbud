@@ -19,6 +19,8 @@ as the web recorder (see the main README).
 | `SpringbudKit/` | shared Swift package: API client, models, upload outbox, recorder, silence detection, Keychain |
 | `iOS/` | the iPhone app |
 | `Watch/` | the watch app |
+| `Widgets/` | widget extensions: iPhone widget, Control and Live Activity; watch complications |
+| `Shared/Intents/` | intents built into both the iPhone app and its widget extension |
 | `Tests/` | app unit tests (the package has its own) |
 | `scripts/` | CI helpers: Xcode and XcodeGen setup, screenshots, TestFlight upload |
 
@@ -48,6 +50,20 @@ SPRINGBUD_BUNDLE_PREFIX = com.example
 ```
 
 The package's tests also run on their own: `cd SpringbudKit && swift test`.
+
+## Triggers
+
+| Where | How |
+| --- | --- |
+| iPhone app | the big button; stops by itself after a pause |
+| Siri | "Record a note in Springbud" / "Spela in en anteckning i Springbud"; "Send a note to Springbud" asks for text |
+| Control Center, Lock Screen controls, Action Button | the "Record a note" control |
+| Lock Screen and Home Screen widget | opens the app straight into recording |
+| Apple Watch | the app's button or Double Tap; complications and the Smart Stack widget open straight into recording |
+
+The record intent starts recording in the background with a Live Activity (stop button in the
+Dynamic Island and on the Lock Screen). If the system won't allow that from where it was started,
+it opens the app, which starts recording at once.
 
 ## Screens for review
 

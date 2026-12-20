@@ -1,0 +1,56 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Opens Springbud and starts recording.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppnar Springbud och börjar spela in."
+          }
+        }
+      }
+    },
+    "Record": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spela in"
+          }
+        }
+      }
+    },
+    "Record a note": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spela in en anteckning"
+          }
+        }
+      }
+    },
+    "Springbud": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Springbud"
+          }
+        }
+      }
+    },
+    "Tap to talk": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tryck och prata"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}
