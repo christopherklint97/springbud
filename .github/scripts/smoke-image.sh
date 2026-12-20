@@ -106,7 +106,8 @@ as_root() { docker exec -u 0 "$name" "$@"; }
 [ "$(as_root stat -c '%u' /agent-home/u1)" = 20001 ] || fail "u1 uid"
 as_root grep -q legacy /agent-home/u1/.claude.json || fail "legacy sign-in not moved to u1"
 [ "$(as_root stat -c '%U' /agent-home/u1/.claude.json)" = sb-u1 ] || fail "legacy files not owned by sb-u1"
-[ "$(as_root stat -c '%U %a' /workspace/u1/claude)" = "sb-u1 700" ] || fail "u1 workspace"
+[ "$(as_root stat -c '%U %a' /workspace/u1)" = "sb-u1 700" ] || fail "u1 workspace: $(as_root stat -c '%U %a' /workspace/u1)"
+[ "$(as_root stat -c '%U' /workspace/u1/claude)" = sb-u1 ] || fail "legacy workspace not moved to u1"
 [ "$(as_root stat -c '%U %a' /agent-home)" = "root 711" ] || fail "agent-home root: $(as_root stat -c '%U %a' /agent-home)"
 
 echo "== a second household member"
