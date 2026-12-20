@@ -21,28 +21,19 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         return session.isPaired && session.isWatchAppInstalled
     }
 
-    /// Sends the current pairing (or "unpaired") to the watch.
-    func sendCredentials() {
+    /// Sends the current pairing (or "unpaired") to the watch: right away when the watch app is
+    /// open, and as the application context, which the watch gets the next time it runs.
+    /// `verify` checks that the watch's token still works first (the watch asked again).
+    func sendCredentials(verify: Bool = false) {
         guard let session, session.activationState == .activated, session.isWatchAppInstalled else { return }
-        if session.isReachable {
-            session.sendMessage(credentialsMessage().dictionary, replyHandler: nil) { _ in
-                WatchBridge.shared.queueCredentials()
+        Task { @MainActor in
+            let message = await WatchCredentials.message(verify: verify).dictionary
+            let session = WCSession.default
+            try? session.updateApplicationContext(message)
+            if session.isReachable {
+                session.sendMessage(message, replyHandler: nil, errorHandler: nil)
             }
-        } else {
-            queueCredentials()
         }
-    }
-
-    /// Queued and delivered once, the next time the watch app runs.
-    private func queueCredentials() {
-        guard let session, session.activationState == .activated else { return }
-        session.transferUserInfo(credentialsMessage().dictionary)
-    }
-
-    private func credentialsMessage() -> WatchMessage {
-        let store = CredentialStore(secrets: KeychainSecretStore(), defaultsSuite: AppConfig.appGroup)
-        // Until the server can mint a separate token for the watch, the watch uses this iPhone's.
-        return .credentials(serverURL: store.serverURL, token: store.token, deviceID: store.state?.deviceID)
     }
 
     // MARK: WCSessionDelegate
@@ -63,19 +54,17 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
-        if WatchMessage(message) == .requestCredentials {
-            replyHandler(credentialsMessage().dictionary)
-        } else {
-            replyHandler([:])
-        }
+        // The answer follows as a message of its own (it may need the server first).
+        replyHandler([:])
+        if WatchMessage(message) == .requestCredentials { sendCredentials(verify: true) }
     }
 
     func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
-        if WatchMessage(message) == .requestCredentials { sendCredentials() }
+        if WatchMessage(message) == .requestCredentials { sendCredentials(verify: true) }
     }
 
     func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
-        if WatchMessage(userInfo) == .requestCredentials { sendCredentials() }
+        if WatchMessage(userInfo) == .requestCredentials { sendCredentials(verify: true) }
     }
 
     /// A recording relayed by the watch. The file is only valid during this call, so it is moved
@@ -108,5 +97,80 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
     private func ack(_ id: String) {
         guard let session, session.activationState == .activated else { return }
         session.transferUserInfo(WatchMessage.relayAck(id: id, noteID: nil).dictionary)
+    }
+}
+
+/// The watch's own device on the server. The iPhone mints it with its token
+/// (`POST /v1/devices/companion`), so the watch can be unpaired on its own and its uploads show
+/// as the watch's. Servers without that endpoint get the iPhone's token instead.
+@MainActor
+enum WatchCredentials {
+    private struct Stored: Codable {
+        var serverURL: URL
+        var token: String
+        var deviceID: String
+    }
+
+    private static let account = "watch-device"
+    private static let secrets = KeychainSecretStore()
+    private static var inFlight: Task<WatchMessage, Never>?
+
+    private static var phone: CredentialStore {
+        CredentialStore(secrets: secrets, defaultsSuite: AppConfig.appGroup)
+    }
+
+    private static var stored: Stored? {
+        get { secrets.read(account).flatMap { try? JSONDecoder().decode(Stored.self, from: Data($0.utf8)) } }
+        set {
+            if let newValue, let data = try? JSONEncoder().encode(newValue) {
+                try? secrets.write(String(decoding: data, as: UTF8.self), account: account)
+            } else {
+                secrets.delete(account)
+            }
+        }
+    }
+
+    static func message(verify: Bool) async -> WatchMessage {
+        if let inFlight { return await inFlight.value }
+        let task = Task { await make(verify: verify) }
+        inFlight = task
+        defer { inFlight = nil }
+        return await task.value
+    }
+
+    private static func make(verify: Bool) async -> WatchMessage {
+        let phone = self.phone
+        guard let serverURL = phone.serverURL, let client = phone.client(userAgent: "Springbud-iOS") else {
+            return .credentials(serverURL: nil, token: nil, deviceID: nil)
+        }
+        let phoneToken = WatchMessage.credentials(serverURL: serverURL, token: phone.token, deviceID: phone.state?.deviceID)
+        if let watch = stored, watch.serverURL == serverURL {
+            let message = WatchMessage.credentials(serverURL: serverURL, token: watch.token, deviceID: watch.deviceID)
+            guard verify else { return message }
+            do {
+                _ = try await client.withToken(watch.token).me()
+                return message
+            } catch APIError.unauthorized {
+                stored = nil // removed on the server: mint a new one below
+            } catch {
+                return message // offline: it may still be fine
+            }
+        }
+        do {
+            let res = try await client.pairCompanion(name: String(localized: "Apple Watch"))
+            stored = Stored(serverURL: serverURL, token: res.token, deviceID: res.device.id)
+            return .credentials(serverURL: serverURL, token: res.token, deviceID: res.device.id)
+        } catch {
+            // An older server (404) or no connection right now: the iPhone's token works too.
+            return phoneToken
+        }
+    }
+
+    /// Unpairing the iPhone: remove the watch's device from the server too.
+    static func forget(using client: APIClient?) async {
+        if let watch = stored, let client {
+            try? await client.revoke(deviceID: watch.deviceID)
+        }
+        stored = nil
     }
 }

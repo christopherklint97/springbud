@@ -118,7 +118,9 @@ final class AppModel {
     }
 
     func unpair() async {
-        if let client = credentials.client(userAgent: userAgent), let id = paired?.deviceID {
+        let client = credentials.client(userAgent: userAgent)
+        await WatchCredentials.forget(using: client)
+        if let client, let id = paired?.deviceID {
             try? await client.revoke(deviceID: id)
         }
         stopLive()
