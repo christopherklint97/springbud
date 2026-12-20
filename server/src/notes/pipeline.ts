@@ -12,7 +12,11 @@ import {
 	summarize,
 	type ToolStep,
 } from "../router/router.ts";
-import { transcribe } from "../stt/transcribe.ts";
+import {
+	base64Bytes,
+	transcribe,
+	transcriptionCostUsd,
+} from "../stt/transcribe.ts";
 import {
 	effectiveMode,
 	recordConversation,
@@ -96,7 +100,11 @@ export class Pipeline {
 		return user;
 	}
 
-	/** The model client for one user's note: adds the reported cost to their day. */
+	/**
+	 * The model client for one user's note: adds each call's cost to their day. Chat calls
+	 * (routing, summaries and the audio model's transcription) report it; the plain transcription
+	 * fallback is estimated when it does not (transcriptionCostUsd).
+	 */
 	private clientFor(userId: number): ModelClient {
 		const { client, db, env } = this.d;
 		const count = (usd: number | undefined) => {
@@ -108,7 +116,11 @@ export class Pipeline {
 				count(res.costUsd);
 				return res;
 			},
-			transcribe: (opts) => client.transcribe(opts),
+			transcribe: async (opts) => {
+				const res = await client.transcribe(opts);
+				count(transcriptionCostUsd(env, res, base64Bytes(opts.audioBase64)));
+				return res;
+			},
 		};
 	}
 

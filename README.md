@@ -358,8 +358,14 @@ access from the server, adds no memory per person, and the kernel's file permiss
 separation for what the CLIs store.
 
 **Shared, with limits.** The OpenRouter key is shared. Each user has a daily cap on notes
-(`DAILY_NOTE_LIMIT`, default 100) and on the OpenRouter cost of their routing and summaries
-(`DAILY_SPEND_LIMIT_USD`, default 1; audio transcription is not counted). An admin can override
+(`DAILY_NOTE_LIMIT`, default 100) and on the OpenRouter cost of their notes
+(`DAILY_SPEND_LIMIT_USD`, default 1): transcription, routing and summaries. Each call counts with
+the cost OpenRouter reports for it (`usage.cost`); the audio model's transcription is a chat call
+and reports its cost like the others. The plain speech-to-text fallback may report none: then its
+cost is the seconds OpenRouter billed, or else the recording's length estimated from its size
+(at 16 kbit/s, which overestimates real recordings; at most `MAX_AUDIO_SECONDS`), times
+`STT_FALLBACK_USD_PER_MINUTE` (default 0.006). A transcript sent by the device costs nothing to
+transcribe. An admin can override
 both per user (0 means no cap). Past a cap new notes get `429 quota_exceeded` until the next day
 (`TIMEZONE`). Push notifications: `NTFY_URL` belongs to the first user; an admin can give others
 their own topic (`ntfyUrl`).

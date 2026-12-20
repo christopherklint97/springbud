@@ -26,6 +26,7 @@ import type {
 	ChatResult,
 	ModelClient,
 	ToolCall,
+	TranscriptionResult,
 } from "../src/router/openrouter.ts";
 import {
 	type HandoffInput,
@@ -83,6 +84,10 @@ export class FakeModel implements ModelClient {
 		[];
 	transcript = "Lägg till smör på inköpslistan";
 	transcribeFails = false;
+	/** Cost the audio chat model reports for a transcription. */
+	transcribeCostUsd: number | undefined = undefined;
+	/** Usage the plain transcription fallback reports. */
+	fallbackUsage: { costUsd?: number; seconds?: number } = {};
 	route: (
 		user: string,
 		ctx: { messages: ChatMessage[]; tools: string[] },
@@ -99,15 +104,19 @@ export class FakeModel implements ModelClient {
 		this.calls.push({ model: opts.model, system, user, tools });
 		if (user === "[audio]") {
 			if (this.transcribeFails) throw new Error("audio model down");
-			return { content: this.transcript, toolCalls: [] };
+			return {
+				content: this.transcript,
+				toolCalls: [],
+				costUsd: this.transcribeCostUsd,
+			};
 		}
 		if (system.startsWith("Summarise"))
 			return { content: "Summary.", toolCalls: [] };
 		return this.route(user, { messages: opts.messages, tools });
 	}
 
-	async transcribe(): Promise<string> {
-		return `${this.transcript} (fallback)`;
+	async transcribe(): Promise<TranscriptionResult> {
+		return { text: `${this.transcript} (fallback)`, ...this.fallbackUsage };
 	}
 }
 
