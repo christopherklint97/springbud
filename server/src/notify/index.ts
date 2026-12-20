@@ -47,9 +47,9 @@ export class NtfyProvider implements PushProvider {
 		private readonly doFetch: typeof fetch = fetch,
 	) {}
 
-	/** The user's own ntfy topic; NTFY_URL belongs to user 1 (the installation's first user). */
+	/** The user's own ntfy topic (NTFY_URL is copied to the first user at start). */
 	urlFor(user: User): string {
-		return user.ntfy_url ?? (user.id === 1 ? this.env.NTFY_URL : "");
+		return user.ntfy_url ?? "";
 	}
 
 	async send(note: NoteView, user: User): Promise<void> {

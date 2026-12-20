@@ -142,6 +142,13 @@ const en = {
 	quotaSpend: "Spend per day (USD)",
 	save: "Save",
 	saved: "Saved.",
+	ntfyTitle: "Notifications",
+	ntfyHelp:
+		"Get a push when a note is done or needs approval, through ntfy: enter a topic name (in the ntfy app, subscribe to the same topic) or the https:// URL of a topic on your own ntfy server. Anyone who knows a topic name on ntfy.sh can read it, so use a long random name. Leave empty for no notifications.",
+	ntfyLabel: "ntfy topic or URL",
+	ntfyPlaceholder: "my-long-random-topic or https://ntfy.example/topic",
+	ntfySaved: "Saved. Notifications go to this topic.",
+	ntfyOff: "Saved. No push notifications.",
 	status: {
 		queued: "Queued",
 		transcribing: "Transcribing",
@@ -297,6 +304,13 @@ const sv: typeof en = {
 	quotaSpend: "Kostnad per dag (USD)",
 	save: "Spara",
 	saved: "Sparat.",
+	ntfyTitle: "Notiser",
+	ntfyHelp:
+		"Få en notis när en anteckning är klar eller behöver godkännas, via ntfy: ange ett ämnesnamn (prenumerera på samma ämne i ntfy-appen) eller https://-adressen till ett ämne på din egen ntfy-server. Alla som känner till ett ämnesnamn på ntfy.sh kan läsa det, så välj ett långt slumpmässigt namn. Lämna tomt för inga notiser.",
+	ntfyLabel: "ntfy-ämne eller adress",
+	ntfyPlaceholder: "mitt-langa-slumpade-amne eller https://ntfy.example/amne",
+	ntfySaved: "Sparat. Notiserna går till det här ämnet.",
+	ntfyOff: "Sparat. Inga notiser.",
 	status: {
 		queued: "I kö",
 		transcribing: "Transkriberar",

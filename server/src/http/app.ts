@@ -527,20 +527,27 @@ export function createApp(d: AppDeps) {
 					body.dailySpendUsd !== undefined ||
 					body.ntfyUrl !== undefined
 				)
-					setUserLimits(d.db, id, {
-						dailyNotes:
-							body.dailyNotes === undefined ? undefined : num(body.dailyNotes),
-						dailySpendUsd:
-							body.dailySpendUsd === undefined
-								? undefined
-								: num(body.dailySpendUsd),
-						ntfyUrl:
-							body.ntfyUrl === undefined
-								? undefined
-								: body.ntfyUrl === null || body.ntfyUrl === ""
-									? null
-									: String(body.ntfyUrl),
-					});
+					setUserLimits(
+						d.db,
+						id,
+						{
+							dailyNotes:
+								body.dailyNotes === undefined
+									? undefined
+									: num(body.dailyNotes),
+							dailySpendUsd:
+								body.dailySpendUsd === undefined
+									? undefined
+									: num(body.dailySpendUsd),
+							ntfyUrl:
+								body.ntfyUrl === undefined
+									? undefined
+									: body.ntfyUrl === null || body.ntfyUrl === ""
+										? null
+										: String(body.ntfyUrl),
+						},
+						d.env.NTFY_URL,
+					);
 				log.info("user changed", {
 					user: id,
 					fields: Object.keys(body).slice(0, 8).join(","),
@@ -1096,7 +1103,43 @@ export function createApp(d: AppDeps) {
 						...data.usage(today(d.env, now())),
 						limits: limitsFor(user, d.env),
 					},
+					// The user's own push topic (theirs to see and change).
+					ntfyUrl: user.ntfy_url,
 				});
+			if (path === "/v1/me" && method === "PATCH") {
+				const body = await readJson(ctx.req);
+				if (
+					body.ntfyUrl !== undefined &&
+					body.ntfyUrl !== null &&
+					typeof body.ntfyUrl !== "string"
+				)
+					return problem(
+						400,
+						"bad_request",
+						"ntfyUrl must be a string or null.",
+					);
+				if (body.ntfyUrl !== undefined) {
+					let updated: typeof user;
+					try {
+						updated = setUserLimits(
+							d.db,
+							user.id,
+							{ ntfyUrl: (body.ntfyUrl as string | null) ?? null },
+							d.env.NTFY_URL,
+						);
+					} catch (err) {
+						if (err instanceof UserError)
+							return problem(err.status, "user_error", err.message);
+						throw err;
+					}
+					log.info("notifications changed", {
+						user: user.id,
+						ntfy: updated.ntfy_url !== null,
+					});
+					return json({ ntfyUrl: updated.ntfy_url });
+				}
+				return json({ ntfyUrl: user.ntfy_url });
+			}
 			const userRes = await userRoutes(ctx, session);
 			if (userRes) return userRes;
 			const agentRes = await agentRoutes(ctx, session);
