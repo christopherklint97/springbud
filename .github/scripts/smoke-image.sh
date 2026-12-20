@@ -53,6 +53,16 @@ token=$(curl -sf -X POST -H 'Content-Type: application/json' \
 auth="Authorization: Bearer $token"
 curl -sf -H "$auth" http://127.0.0.1:3310/v1/targets | grep -q '"home"' || fail "targets"
 
+echo "== agent isolation"
+# The server starts the CLIs as the agent user; the agent user cannot see the server's
+# environment (secrets) or database, and the server cannot read the CLIs' home.
+[ "$(docker exec "$name" sudo -n -u agent id -un)" = agent ] || fail "sudo to agent"
+docker exec "$name" claude --version >/dev/null || fail "claude via wrapper"
+leaked=$(docker exec "$name" sudo -n -u agent sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^WEBHOOK_SECRET_HOME=' || true)
+[ "$leaked" = 0 ] || fail "agent user can read the server environment"
+if docker exec "$name" sudo -n -u agent cat /data/springbud.db >/dev/null 2>&1; then fail "agent user can read the database"; fi
+if docker exec "$name" ls /agent-home >/dev/null 2>&1; then fail "server user can read the agent home"; fi
+
 echo "== note"
 status=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "$auth" -H 'Content-Type: application/json' \
 	-H 'Idempotency-Key: smoke-note-0001' -d '{"transcript":"Hello","language":"en"}' \

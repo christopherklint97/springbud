@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Springbud server, plus the official agent CLIs (unmodified binaries at pinned versions,
 # checksum-verified). Users sign the CLIs in themselves inside the container; the server only
-# runs them.
+# starts them, as a separate user.
 
 FROM oven/bun:1.4 AS deps
 WORKDIR /app
@@ -46,8 +46,18 @@ RUN set -eu; \
 FROM oven/bun:1.4-slim AS runtime
 ARG VERSION=dev
 WORKDIR /app
-# The CLIs keep their sign-in and sessions under HOME=/agent-home (a volume). The server runs as
-# the same unprivileged user but never reads those files.
+# Two users: the server runs as "bun"; the agent CLIs run as "agent" (via sudo, which only lets
+# bun switch to agent), so an agent cannot read the server's secrets or database, and the
+# server cannot read the CLIs' sign-in in /agent-home.
+RUN apt-get update && apt-get install -y --no-install-recommends sudo \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 1001 --user-group --home-dir /agent-home --no-create-home --shell /bin/bash agent \
+    && printf '%s\n' 'Defaults:bun !lecture, !syslog' 'bun ALL=(agent) NOPASSWD: ALL' >/etc/sudoers.d/springbud \
+    && chmod 440 /etc/sudoers.d/springbud \
+    && mkdir -p /data /agent-home /workspace/claude /workspace/codex /config \
+    && chown bun:bun /data && chmod 700 /data \
+    && chown agent:agent /agent-home /workspace /workspace/claude /workspace/codex \
+    && chmod 700 /agent-home && chmod 755 /workspace /workspace/claude /workspace/codex
 ENV NODE_ENV=production \
     SPRINGBUD_VERSION=${VERSION} \
     HOST=127.0.0.1 \
@@ -55,17 +65,16 @@ ENV NODE_ENV=production \
     DATA_DIR=/data \
     TARGETS_FILE=/config/targets.yaml \
     AGENT_HOME=/agent-home \
-    HOME=/agent-home \
-    DISABLE_AUTOUPDATER=1
-COPY --from=clis /out/claude /out/codex /usr/local/bin/
+    AGENT_USER=agent
+COPY --from=clis /out/claude /out/codex /opt/agent-cli/
+COPY --chmod=755 docker/agent-cli.sh /usr/local/bin/claude
+COPY --chmod=755 docker/agent-cli.sh /usr/local/bin/codex
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=web /app/dist/web ./dist/web
 COPY package.json tsconfig.json ./
 COPY migrations ./migrations
 COPY src ./src
 COPY scripts/pair.ts scripts/devices.ts ./scripts/
-RUN mkdir -p /data /agent-home /workspace /config \
-    && chown bun:bun /data /agent-home /workspace
 USER bun
 EXPOSE 3310
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

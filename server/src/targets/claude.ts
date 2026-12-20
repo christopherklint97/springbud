@@ -9,6 +9,7 @@ import {
 	type RunSpec,
 	runProcess,
 	type TargetRunner,
+	validSessionRef,
 } from "./runner.ts";
 
 export const DEFAULT_CLAUDE_SYSTEM_PROMPT =
@@ -30,6 +31,16 @@ export function claudeToolLists(t: ClaudeTargetConfig): {
 		for (const tool of ["Edit", "Write", "NotebookEdit"]) optedIn.add(tool);
 		allowed.push("Edit(./**)", "Write(./**)");
 	}
+	// Files the CLI itself loads (settings with hooks, MCP servers, memory) stay read-only, so a
+	// run cannot plant instructions or commands for the next one.
+	const protectedFiles = t.allowWrites
+		? [
+				"./.claude/**",
+				"./.mcp.json",
+				"./CLAUDE.md",
+				"./CLAUDE.local.md",
+			].flatMap((f) => [`Edit(${f})`, `Write(${f})`])
+		: [];
 	if (t.allowWeb) {
 		for (const tool of ["WebFetch", "WebSearch"]) {
 			optedIn.add(tool);
@@ -38,6 +49,7 @@ export function claudeToolLists(t: ClaudeTargetConfig): {
 	}
 	const denied = [
 		...CLAUDE_DANGEROUS_TOOLS.filter((tool) => !optedIn.has(tool)),
+		...protectedFiles,
 		...t.disallowedTools,
 	];
 	return { allowed: [...new Set(allowed)], denied: [...new Set(denied)] };
@@ -61,6 +73,10 @@ export function buildClaudeArgs(
 		// Nobody is there to answer a prompt: anything that would ask is denied.
 		"--permission-prompts",
 		"none",
+		// Only the user-level settings in the agent's HOME: none from the (agent-writable)
+		// working directory.
+		"--setting-sources",
+		"user",
 		"--max-turns",
 		String(t.maxTurns),
 	];
@@ -121,6 +137,7 @@ export class ClaudeCodeRunner implements TargetRunner {
 			agentHome: string;
 			timeZone: string;
 			timeoutMs: number;
+			runAs?: string;
 			run?: (spec: RunSpec) => Promise<RunResult>;
 		},
 	) {}
@@ -134,12 +151,13 @@ export class ClaudeCodeRunner implements TargetRunner {
 			stdin: agentPrompt(input),
 			timeoutMs:
 				(this.target.timeoutSeconds ?? 0) * 1000 || this.opts.timeoutMs,
+			runAs: this.opts.runAs,
 		};
 	}
 
 	async run(input: HandoffInput): Promise<HandoffOutput> {
 		const exec = this.opts.run ?? runProcess;
-		const existing = input.conversation.sessionRef;
+		const existing = validSessionRef(input.conversation.sessionRef);
 		let session = existing
 			? { id: existing, resume: true }
 			: { id: crypto.randomUUID(), resume: false };
@@ -167,7 +185,7 @@ export class ClaudeCodeRunner implements TargetRunner {
 		}
 		return {
 			output: parsed.text.trim(),
-			sessionRef: parsed.sessionId ?? session.id,
+			sessionRef: validSessionRef(parsed.sessionId) ?? session.id,
 		};
 	}
 }

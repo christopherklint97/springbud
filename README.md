@@ -64,9 +64,11 @@ in to each CLI yourself, inside the container, with your own subscription. Their
 in the CLIs' own files in the `agent-home` volume.
 
 **The Springbud server never reads, copies, logs or proxies those credentials.** It only starts
-the CLI with a prompt on stdin and reads the answer from stdout. The CLIs run with a minimal
-environment that contains none of the server's secrets. There is a unit test that fails if the
-server code ever references the CLIs' credential files.
+the CLI with a prompt on stdin and reads the answer from stdout. Inside the container the CLIs run
+as their own user (`agent`), separate from the server's user (`bun`): the server cannot read the
+CLIs' sign-in, and an agent cannot read the server's database, secrets or memory. The CLIs get a
+minimal environment that contains none of the server's secrets. A unit test fails if the server
+code ever references the CLIs' credential files, and the image smoke test checks the separation.
 
 This matters because of the providers' terms. Anthropic's terms allow running the unmodified
 Claude Code CLI with your own Claude subscription, but not using the Agent SDK with subscription
@@ -94,8 +96,15 @@ reads (web pages, email, files) can try to give it instructions too. Springbud l
   target. `bypassPermissions` is not accepted.
 - Codex targets run in the `read-only` sandbox by default (`workspace-write` is the only other
   option) with approvals set to `never`.
+- Claude Code CLI targets load settings only from the agent's home (`--setting-sources user`);
+  with `allowWrites`, the files the CLI loads itself (`.claude/`, `.mcp.json`, `CLAUDE.md`) stay
+  read-only, so one run cannot plant hooks or instructions for the next.
 - One agent run at a time, with a timeout (default 5 minutes) and the container's memory and
   process limits.
+- Known limit: the container uses the host network (so a local tunnel or proxy can reach it on
+  loopback), which means an agent that can run commands or fetch URLs can also reach services
+  listening on the host's loopback. Keep `allowBash` and `allowWeb` off unless you need them, and
+  prefer `read-only` for Codex.
 
 ## Self-hosting
 
@@ -107,7 +116,9 @@ only works in the browser over HTTPS.
 git clone https://github.com/christopherklint97/springbud.git && cd springbud
 install -m 600 .env.example .env.production      # then fill in PUBLIC_URL and OPENROUTER_API_KEY
 mkdir -p data agent-home workspace/claude workspace/codex config
-sudo chown -R 1000:1000 data agent-home workspace  # the container runs as uid 1000
+sudo chown -R 1000:1000 data                       # the server runs as uid 1000
+sudo chown -R 1001:1001 agent-home workspace       # the agent CLIs run as uid 1001
+chmod 700 data agent-home && chmod 755 workspace workspace/*
 cp config/targets.example.yaml config/targets.yaml # then edit
 docker compose up -d --build                       # or ./scripts/deploy.sh to use the CI image
 curl -s http://127.0.0.1:3310/healthz

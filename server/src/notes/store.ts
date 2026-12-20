@@ -183,8 +183,12 @@ export function transition(
 	to: NoteStatus,
 	patch: Patch = {},
 	now = Date.now(),
+	/** Narrow the allowed source states (e.g. approve only from needs_approval). */
+	only?: NoteStatus[],
 ): NoteRow {
-	const from = sourcesOf(to);
+	const from = only
+		? sourcesOf(to).filter((s) => only.includes(s))
+		: sourcesOf(to);
 	const cols = Object.keys(patch) as (keyof Patch)[];
 	const sets = ["status = ?", "updated_at = ?", ...cols.map((c) => `${c} = ?`)];
 	const values = [to, now, ...cols.map((c) => patch[c] ?? null)];

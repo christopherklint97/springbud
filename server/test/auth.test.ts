@@ -95,6 +95,21 @@ describe("HTTP auth", () => {
 		expect((await h.app.fetch(req("/v1/me", { token }))).status).toBe(401);
 	});
 
+	test("a revoked device's event stream closes before the next event", async () => {
+		const h = harness();
+		const { code } = createPairingCode(h.db, "x", 10);
+		const paired = redeemPairingCode(h.db, code, undefined);
+		const res = await h.app.fetch(req("/v1/events", { token: paired?.token }));
+		expect(res.status).toBe(200);
+		const reader = (res.body as ReadableStream<Uint8Array>).getReader();
+		const first = new TextDecoder().decode((await reader.read()).value);
+		expect(first).toContain(": connected");
+		revokeDevice(h.db, paired?.device.id as string);
+		h.events.publish({ id: "n1", status: "done" } as never);
+		const next = await reader.read();
+		expect(next.done).toBe(true);
+	});
+
 	test("pairing attempts are rate limited", async () => {
 		const h = harness();
 		const statuses: number[] = [];

@@ -129,8 +129,9 @@ export class Pipeline {
 		id: string,
 		to: NoteStatus,
 		patch: Parameters<typeof transition>[3] = {},
+		only?: NoteStatus[],
 	): NoteRow {
-		const note = transition(this.d.db, id, to, patch, this.now());
+		const note = transition(this.d.db, id, to, patch, this.now(), only);
 		this.publish(note);
 		return note;
 	}
@@ -145,7 +146,12 @@ export class Pipeline {
 			return;
 		}
 		const error = publicError(err);
-		log.warn("note failed", { note: id, error });
+		// The message can quote agent or provider output: it is stored on the note, but only its
+		// prefix (e.g. "codex failed (exit 1)") goes to the log.
+		log.warn("note failed", {
+			note: id,
+			kind: error.split(":")[0]?.slice(0, 60),
+		});
 		try {
 			this.move(id, "failed", { error, finished_at: this.now() });
 		} catch (e) {
@@ -225,14 +231,14 @@ export class Pipeline {
 
 	/** Approves a note waiting in needs_approval; the hand-off runs in the background. */
 	approve(id: string): NoteRow {
-		const note = getNote(this.d.db, id);
-		if (!note) throw new TransitionError(id, "working", null);
-		const moved = this.move(id, "working");
+		// Only from needs_approval, and with the target and instruction of the row the update
+		// returned: what was approved is exactly what runs.
+		const moved = this.move(id, "working", {}, ["needs_approval"]);
 		this.track(
 			this.runHandoff(
 				moved,
-				note.target_id ?? "",
-				note.instruction ?? "",
+				moved.target_id ?? "",
+				moved.instruction ?? "",
 			).catch((err) => this.fail(id, err)),
 		);
 		return moved;
@@ -259,7 +265,17 @@ export class Pipeline {
 				"Nothing left to retry: the audio was deleted and there is no transcript.",
 			);
 		}
-		const moved = this.move(id, "queued", { error: null, finished_at: null });
+		// Routed afresh: nothing from the previous decision carries over.
+		const moved = this.move(id, "queued", {
+			error: null,
+			finished_at: null,
+			target_id: null,
+			instruction: null,
+			risk: null,
+			approval_reason: null,
+			result: null,
+			summary: null,
+		});
 		this.enqueue(id);
 		return moved;
 	}

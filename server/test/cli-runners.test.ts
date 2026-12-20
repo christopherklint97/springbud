@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { buildClaudeArgs, ClaudeCodeRunner } from "../src/targets/claude.ts";
 import { buildCodexArgs, CodexRunner } from "../src/targets/codex.ts";
 import type { HandoffInput } from "../src/targets/runner.ts";
-import { runProcess } from "../src/targets/runner.ts";
+import { commandFor, runProcess } from "../src/targets/runner.ts";
 import { target, tempDir } from "./helpers.ts";
 
 // Fake `claude` and `codex` binaries: they record argv, environment and stdin in the working
@@ -150,6 +150,11 @@ describe("claude_code runner", () => {
 		expect(args.slice(-2)).toEqual(["--session-id", "s-1"]);
 	});
 
+	test("loads no settings from the working directory", () => {
+		const args = buildClaudeArgs(cc("/w") as never, { id: "s", resume: false });
+		expect(args[args.indexOf("--setting-sources") + 1]).toBe("user");
+	});
+
 	test("opt-ins: writes only inside the working directory", () => {
 		const args = buildClaudeArgs(cc("/w", { allowWrites: true }) as never, {
 			id: "s",
@@ -165,6 +170,10 @@ describe("claude_code runner", () => {
 		const denied = args.slice(args.indexOf("--disallowedTools") + 1);
 		expect(denied).toContain("Bash");
 		expect(denied).not.toContain("Edit");
+		// Files the CLI loads on the next run stay read-only.
+		expect(denied).toContain("Write(./.claude/**)");
+		expect(denied).toContain("Edit(./CLAUDE.md)");
+		expect(denied).toContain("Write(./.mcp.json)");
 		expect(args.slice(-2)).toEqual(["--resume", "s"]);
 	});
 
@@ -227,6 +236,27 @@ describe("claude_code runner", () => {
 		const [c1, c2] = calls(workdir);
 		expect(c1?.args).toContain("--resume");
 		expect(c2?.args).toContain("--session-id");
+	});
+
+	test("a stored session id that looks like a flag is not passed on", async () => {
+		const workdir = tempDir("springbud-cc-");
+		const runner = new ClaudeCodeRunner(cc(workdir) as never, {
+			bin: bin.claude,
+			agentHome: "/agent-home",
+			timeZone: "UTC",
+			timeoutMs: 10_000,
+		});
+		await runner.run(
+			input({
+				conversation: {
+					key: "single",
+					sessionRef: "--dangerously-skip-permissions",
+				},
+			}),
+		);
+		const [c1] = calls(workdir);
+		expect(c1?.args).not.toContain("--resume");
+		expect(c1?.args).not.toContain("--dangerously-skip-permissions");
 	});
 
 	test("is_error is an error even when subtype says success", async () => {
@@ -333,6 +363,56 @@ describe("codex runner", () => {
 			input({ conversation: { key: "single", sessionRef: "gone-thread" } }),
 		);
 		expect(out.sessionRef).toBe("thread-123");
+	});
+});
+
+describe("running as the agent user", () => {
+	test("sudo to the agent user with a clean environment and an inner timeout", () => {
+		const { argv, env } = commandFor({
+			bin: "claude",
+			args: ["-p", "--output-format", "json"],
+			cwd: "/workspace/claude",
+			env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/agent-home" },
+			stdin: "the transcript",
+			timeoutMs: 300_000,
+			runAs: "agent",
+		});
+		expect(argv).toEqual([
+			"sudo",
+			"-n",
+			"-u",
+			"agent",
+			"--",
+			"/usr/bin/env",
+			"-i",
+			"PATH=/usr/local/bin:/usr/bin:/bin",
+			"HOME=/agent-home",
+			"timeout",
+			"-k",
+			"5",
+			"300",
+			"claude",
+			"-p",
+			"--output-format",
+			"json",
+		]);
+		expect(env).toEqual({ PATH: "/usr/bin:/bin" });
+		expect(argv.join(" ")).not.toContain("transcript");
+	});
+
+	test("without runAs the binary is spawned directly", () => {
+		const spec = {
+			bin: "codex",
+			args: ["exec"],
+			cwd: "/w",
+			env: { A: "1" },
+			stdin: "",
+			timeoutMs: 1000,
+		};
+		expect(commandFor(spec)).toEqual({
+			argv: ["codex", "exec"],
+			env: { A: "1" },
+		});
 	});
 });
 
