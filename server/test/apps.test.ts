@@ -622,6 +622,18 @@ describe("local MCP proxy", () => {
 				.status,
 		).toBe(401);
 
+		// Without the proxy (port busy), runs get no app endpoint.
+		h.apps.proxyUp = false;
+		expect(
+			h.apps.openRun({
+				noteId: "n3",
+				targetId: "claude",
+				transcript: "",
+				timeoutMs: 1000,
+			}),
+		).toBeNull();
+		h.apps.proxyUp = true;
+
 		// Expiry: timeout + 30 s.
 		const short = h.apps.openRun({
 			noteId: "n2",

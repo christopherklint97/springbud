@@ -78,14 +78,27 @@ const server = Bun.serve({
 });
 
 // The agent CLIs' endpoint for connected apps: loopback only, on its own port.
-const proxy = apps.enabled
-	? Bun.serve({
+function startProxy() {
+	if (!apps.enabled) return null;
+	try {
+		return Bun.serve({
 			hostname: proxyHost,
 			port: env.APPS_PROXY_PORT,
 			idleTimeout: 120,
 			fetch: createProxy(apps).fetch,
-		})
-	: null;
+		});
+	} catch (err) {
+		// A busy port must not take the server down: the router still uses the apps, and agent
+		// runs go without them until APPS_PROXY_PORT is changed.
+		apps.proxyUp = false;
+		log.error("apps proxy could not start; agents get no app tools", {
+			port: env.APPS_PROXY_PORT,
+			error: (err as Error).message,
+		});
+		return null;
+	}
+}
+const proxy = startProxy();
 if (!apps.enabled)
 	log.info("connected apps off: set SECRETS_KEY to turn them on");
 
