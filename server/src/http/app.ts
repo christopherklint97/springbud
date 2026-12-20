@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "bun";
+import type { SecretBox } from "../apps/crypto.ts";
 import {
 	AppError,
 	type AppGateway,
@@ -35,6 +36,11 @@ import type { NoteEvents } from "../notes/events.ts";
 import type { Pipeline } from "../notes/pipeline.ts";
 import { getNote, TransitionError, toView } from "../notes/store.ts";
 import { targetView } from "../targets/index.ts";
+import {
+	MAX_OVERRIDE_BYTES,
+	McpConfigError,
+	parseMcpOverride,
+} from "../targets/mcp.ts";
 import type { UnixAccounts } from "../users/accounts.ts";
 import {
 	countNote,
@@ -78,6 +84,8 @@ export type AppDeps = {
 	agents?: AgentConnections;
 	/** Connected apps, per user. */
 	apps?: AppGateway;
+	/** SECRETS_KEY: seals each user's own MCP servers. */
+	box?: SecretBox | null;
 	now?: () => number;
 };
 
@@ -223,6 +231,65 @@ export function createApp(d: AppDeps) {
 				: {};
 		} catch {
 			return {};
+		}
+	}
+
+	/**
+	 * /v1/targets/:id/mcp: the user's own MCP servers for a Claude Code target, on top of the
+	 * target's mcpConfig file. Only the user's own: admins have no access to anyone else's.
+	 */
+	async function mcpRoute(
+		ctx: Ctx,
+		data: UserData,
+		targetId: string,
+	): Promise<Response> {
+		const { req } = ctx;
+		const target = d.targets.find((t) => t.id === targetId);
+		if (target?.kind !== "claude_code")
+			return problem(404, "not_found", "No such Claude Code target.");
+		const box = d.box ?? null;
+		try {
+			if (req.method === "GET")
+				return json({
+					hasDefault: Boolean(target.mcpConfig),
+					override: data.mcpOverride(box, target.id),
+				});
+			if (req.method === "DELETE") {
+				data.clearMcpOverride(target.id);
+				return json({ hasDefault: Boolean(target.mcpConfig), override: null });
+			}
+			if (req.method !== "PUT")
+				return problem(405, "method_not_allowed", "GET, PUT or DELETE.");
+			if (!box)
+				throw new McpConfigError(
+					"Your own MCP servers need SECRETS_KEY in the server's environment.",
+					409,
+				);
+			const text = await req.text();
+			if (Buffer.byteLength(text) > 4 * MAX_OVERRIDE_BYTES)
+				return problem(413, "too_large", "The MCP config is too large.");
+			let body: unknown;
+			try {
+				body = JSON.parse(text);
+			} catch {
+				return problem(400, "bad_request", "The MCP config is not JSON.");
+			}
+			const config = parseMcpOverride(body);
+			data.setMcpOverride(box, target.id, config, now());
+			log.info("mcp override saved", {
+				user: data.id,
+				target: target.id,
+				servers: Object.keys(config.mcpServers).length,
+			});
+			return json({ hasDefault: Boolean(target.mcpConfig), override: config });
+		} catch (err) {
+			if (err instanceof McpConfigError)
+				return problem(
+					err.status,
+					err.status === 409 ? "conflict" : "bad_request",
+					err.message,
+				);
+			throw err;
 		}
 	}
 
@@ -1239,6 +1306,8 @@ export function createApp(d: AppDeps) {
 					modes: CONVERSATION_MODES,
 				});
 			}
+			const mm = path.match(/^\/v1\/targets\/([a-z][a-z0-9_]{0,31})\/mcp$/);
+			if (mm) return mcpRoute(ctx, data, mm[1] as string);
 			const tm = path.match(
 				/^\/v1\/targets\/([a-z][a-z0-9_]{0,31})\/(mode|reset|enabled)$/,
 			);

@@ -6,6 +6,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 } from "node:fs";
 import { join } from "node:path";
 import { buildClaudeArgs, ClaudeCodeRunner } from "../src/targets/claude.ts";
@@ -17,6 +18,7 @@ import {
 	commandFor,
 	type HandoffInput,
 	type Launch,
+	MCP_CONFIG_ARG,
 	RunSlots,
 	type RunSpec,
 	runProcess,
@@ -524,6 +526,78 @@ describe("the launcher (docker/springbud-agent)", () => {
 		assertNoSecrets(c as never);
 		expect(c?.env.HOME).toBe(account.home);
 		expect(c?.env.TZ).toBe("Europe/Stockholm");
+	});
+
+	test("claude: the user's MCP config becomes a 0600 file in their own home", async () => {
+		const workdir = effective(configured("claude"));
+		const token = "sbr_withOwnMcp42";
+		const config = JSON.stringify({
+			mcpServers: {
+				notes: {
+					type: "http",
+					url: "https://notes.example/mcp",
+					headers: { Authorization: "Bearer own-mcp-secret" },
+				},
+			},
+		});
+		const res = await run({
+			workdir,
+			args: [
+				"-p",
+				"--strict-mcp-config",
+				"--mcp-config",
+				MCP_CONFIG_ARG,
+				appsConfigArg("http://127.0.0.1:3311/mcp"),
+			],
+			appsToken: token,
+			mcpConfig: config,
+		});
+		expect(res.code).toBe(0);
+		const [c] = calls(workdir);
+		const file = join(account.home, ".springbud", "mcp.json");
+		expect(c?.args).toEqual([
+			"-p",
+			"--strict-mcp-config",
+			"--mcp-config",
+			file,
+			join(account.home, ".springbud", "apps-mcp.json"),
+		]);
+		expect(readFileSync(file, "utf8")).toBe(config);
+		expect(statSync(file).mode & 0o777).toBe(0o600);
+		expect(statSync(join(account.home, ".springbud")).mode & 0o077).toBe(0);
+		// Not in argv or the environment; the prompt arrives without the token and config lines.
+		expect(JSON.stringify(c?.args)).not.toContain("own-mcp-secret");
+		expect(JSON.stringify(c?.env)).not.toContain("own-mcp-secret");
+		expect(c?.stdin).toBe("hello");
+		assertNoSecrets(c as never);
+
+		// A sign-in or status command leaves it; the next agent run without one removes it.
+		expect((await run({ args: ["auth", "status"] })).code).toBe(0);
+		expect(existsSync(file)).toBe(true);
+		expect((await run({ workdir, args: ["-p"] })).code).toBe(0);
+		expect(existsSync(file)).toBe(false);
+	});
+
+	test("refuses a missing or non-base64 MCP config line", async () => {
+		// Hand-built stdin: the line is missing or not base64.
+		for (const stdin of ["\n", "\n$(touch /tmp/x)\nhello"]) {
+			const proc = Bun.spawn(
+				[LAUNCHER, "claude", "10", "UTC", "-", "--mcp-config", MCP_CONFIG_ARG],
+				{
+					env: {
+						PATH: "/usr/bin:/bin",
+						SPRINGBUD_ACCOUNT_ID: "1",
+						SPRINGBUD_HOME_ROOT: launch.homeRoot,
+						SPRINGBUD_WORKSPACE_ROOT: launch.workspaceRoot,
+						SPRINGBUD_CLI_DIR: launch.cliDir,
+					},
+					stdin: new TextEncoder().encode(stdin),
+					stderr: "pipe",
+				},
+			);
+			expect(await proc.exited).toBe(64);
+			expect(await new Response(proc.stderr).text()).toContain("MCP");
+		}
 	});
 
 	test("codex: the token is in its environment only", async () => {

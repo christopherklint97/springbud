@@ -6,6 +6,7 @@ import {
 	type HandoffInput,
 	type HandoffOutput,
 	type Launch,
+	MCP_CONFIG_ARG,
 	type RunResult,
 	type RunSpec,
 	runProcess,
@@ -61,12 +62,14 @@ export function claudeToolLists(t: ClaudeTargetConfig): {
  * argv for `claude -p`. Nothing secret is in it: the prompt goes in on stdin, the CLI
  * authenticates with the sign-in stored in the user's own HOME, and the connected apps' config
  * (with this run's token) is a file the launcher writes into that HOME in place of the
- * "@springbud-apps:<url>" placeholder.
+ * "@springbud-apps:<url>" placeholder. With `userMcp` (the user has their own MCP servers), the
+ * merged MCP config is another such file, in place of "@springbud-mcp".
  */
 export function buildClaudeArgs(
 	t: ClaudeTargetConfig,
 	session: { id: string; resume: boolean },
 	apps?: { url: string } | null,
+	userMcp = false,
 ): string[] {
 	const { allowed, denied } = claudeToolLists(t);
 	// The connected apps' tools: the proxy decides which exist and queues the risky ones.
@@ -91,7 +94,8 @@ export function buildClaudeArgs(
 	args.push("--disallowedTools", ...denied);
 	// Resumed sessions do not keep MCP config or tool lists, so they are passed on every run.
 	const mcp: string[] = [];
-	if (t.mcpConfig) mcp.push(t.mcpConfig);
+	if (userMcp) mcp.push(MCP_CONFIG_ARG);
+	else if (t.mcpConfig) mcp.push(t.mcpConfig);
 	if (apps) mcp.push(appsConfigArg(apps.url));
 	if (t.mcpConfig) args.push("--strict-mcp-config");
 	if (mcp.length) args.push("--mcp-config", ...mcp);
@@ -156,10 +160,16 @@ export class ClaudeCodeRunner implements TargetRunner {
 		const account = input.user.account;
 		return {
 			cli: "claude",
-			args: buildClaudeArgs(this.target, session, input.apps),
+			args: buildClaudeArgs(
+				this.target,
+				session,
+				input.apps,
+				input.mcpConfig != null,
+			),
 			workdir: userWorkdir(this.target.workdir, account, this.opts.launch),
 			stdin: agentPrompt(input),
 			appsToken: input.apps?.token ?? null,
+			mcpConfig: input.mcpConfig ?? null,
 			timeoutMs:
 				(this.target.timeoutSeconds ?? 0) * 1000 || this.opts.timeoutMs,
 			account,

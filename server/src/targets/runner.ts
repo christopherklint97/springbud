@@ -14,6 +14,11 @@ export type HandoffInput = {
 	user: { id: number; name: string; account: AgentAccount };
 	/** The local Springbud MCP endpoint for connected apps, with this run's token. */
 	apps?: { url: string; token: string } | null;
+	/**
+	 * Claude Code: the MCP config (JSON) for this user's run, when they have their own servers:
+	 * the target's default merged with theirs. Null: the target's mcpConfig file as is.
+	 */
+	mcpConfig?: string | null;
 };
 
 export type HandoffOutput = {
@@ -98,6 +103,8 @@ export type RunSpec = {
 	stdin: string;
 	/** The run's connected-apps token: handed to the launcher on stdin, never in argv. */
 	appsToken?: string | null;
+	/** The user's MCP config (JSON) for the MCP_CONFIG_ARG placeholder: on stdin, never in argv. */
+	mcpConfig?: string | null;
 	timeoutMs: number;
 	account: AgentAccount;
 	launch: Launch;
@@ -116,12 +123,19 @@ export function appsConfigArg(url: string): string {
 }
 
 /**
+ * The argv placeholder the launcher replaces with the user's own MCP config file, written into
+ * their home from the second stdin line.
+ */
+export const MCP_CONFIG_ARG = "@springbud-mcp";
+
+/**
  * The command line, environment and stdin to spawn. The launcher (docker/springbud-agent) starts
  * the CLI in the user's home and workspace with a minimal environment that contains no server
  * secret. With isolation it runs through sudo as the user's own account (sb-u<id>), so the CLI
  * cannot read the server's files, environment or memory, nor another user's home, and the server
  * cannot read the CLI's sign-in. Nothing secret is in argv (every account can read /proc/<pid>/
- * cmdline): the apps token is the first line of stdin.
+ * cmdline): the apps token is the first line of stdin and, when argv has the MCP_CONFIG_ARG
+ * placeholder, the user's MCP config (base64) is the second.
  */
 export function commandFor(spec: RunSpec): {
 	argv: string[];
@@ -137,7 +151,15 @@ export function commandFor(spec: RunSpec): {
 		spec.workdir ?? "-",
 		...spec.args,
 	];
-	const stdin = `${spec.appsToken ?? ""}\n${spec.stdin}`;
+	const wantsMcp = spec.args.includes(MCP_CONFIG_ARG);
+	if (wantsMcp !== (spec.mcpConfig != null))
+		throw new Error(
+			"the MCP config placeholder and the MCP config go together",
+		);
+	const mcpLine = wantsMcp
+		? `${Buffer.from(spec.mcpConfig as string, "utf8").toString("base64")}\n`
+		: "";
+	const stdin = `${spec.appsToken ?? ""}\n${mcpLine}${spec.stdin}`;
 	if (spec.launch.isolation === "accounts")
 		return {
 			argv: ["sudo", "-n", "-u", spec.account.name, "--", ...launch],

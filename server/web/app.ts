@@ -445,6 +445,66 @@ function notificationsView(): HTMLElement {
 	);
 }
 
+/** A Claude Code target's MCP servers of the user's own, as JSON (loaded when opened). */
+function mcpEditor(target: Target): HTMLElement {
+	type Mcp = { hasDefault: boolean; override: unknown };
+	const id = `mcp-${target.id}`;
+	const area = h("textarea", {
+		id,
+		rows: "8",
+		spellcheck: false,
+		autocomplete: "off",
+		"aria-label": t.mcpServers,
+		placeholder:
+			'{"mcpServers": {"name": {"type": "http", "url": "https://…"}}}',
+	});
+	const help = h("p", { class: "muted" }, t.mcpHelp);
+	const show = (m: Mcp) => {
+		area.value = m.override ? JSON.stringify(m.override, null, 2) : "";
+		help.textContent = m.hasDefault
+			? `${t.mcpHelp} ${t.mcpHasDefault}`
+			: t.mcpHelp;
+	};
+	const send = async (method: "PUT" | "DELETE") => {
+		try {
+			const body = method === "PUT" ? area.value.trim() : undefined;
+			if (method === "PUT" && !body) return send("DELETE");
+			show(
+				await api<Mcp>(`/v1/targets/${target.id}/mcp`, {
+					method,
+					...(body
+						? { headers: { "Content-Type": "application/json" }, body }
+						: {}),
+				}),
+			);
+			flash(method === "PUT" ? t.saved : t.mcpCleared);
+		} catch (err) {
+			flash((err as Error).message);
+		}
+	};
+	let loaded = false;
+	return h(
+		"details",
+		{
+			class: "mcp",
+			ontoggle: async (e) => {
+				if (loaded || !(e.target as HTMLDetailsElement).open) return;
+				try {
+					show(await api<Mcp>(`/v1/targets/${target.id}/mcp`));
+					loaded = true;
+				} catch (err) {
+					flash((err as Error).message);
+				}
+			},
+		},
+		h("summary", {}, t.mcpServers),
+		help,
+		area,
+		h("button", { type: "button", onclick: () => send("PUT") }, t.save),
+		h("button", { type: "button", onclick: () => send("DELETE") }, t.mcpClear),
+	);
+}
+
 function renderSettings(): void {
 	const box = $("#targets");
 	if (!box) return;
@@ -515,6 +575,7 @@ function renderSettings(): void {
 					},
 					t.startFresh,
 				),
+				target.kind === "claude_code" ? mcpEditor(target) : null,
 			),
 		);
 	}
