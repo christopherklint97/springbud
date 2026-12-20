@@ -1,0 +1,15 @@
+// Build settings self-hosters change. Override them in Config/Local.xcconfig (not committed),
+// or pass them to xcodebuild (CI does: SPRINGBUD_TEAM_ID=… SPRINGBUD_BUNDLE_PREFIX=…).
+
+// Reverse-DNS prefix for every bundle id; use a domain you control.
+SPRINGBUD_BUNDLE_PREFIX = com.christopherklint
+
+// Your Apple Developer team id (10 characters). Empty builds for the simulator only.
+SPRINGBUD_TEAM_ID =
+
+#include? "Local.xcconfig"
+
+SPRINGBUD_APP_ID = $(SPRINGBUD_BUNDLE_PREFIX).springbud
+// Shared by each app and its widget extension (widgets read a status summary from it).
+SPRINGBUD_APP_GROUP = group.$(SPRINGBUD_APP_ID)
+DEVELOPMENT_TEAM = $(SPRINGBUD_TEAM_ID)
