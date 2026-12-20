@@ -4,6 +4,8 @@
 # household isolation: a legacy single-user agent home is adopted by user 1, a second user gets
 # their own account, and neither user can read the other's home, the server's environment or the
 # database, while the server cannot read either home.
+# The agent accounts reach the internet and the apps proxy, but not the host, loopback or private
+# addresses, and the server refuses to start without that limit.
 # Usage: .github/scripts/smoke-image.sh <image>
 set -euo pipefail
 image=$1
@@ -44,8 +46,13 @@ targets:
 YAML
 chmod 777 "$work/data"
 
+echo "== no network limit, no start"
+# Without NET_ADMIN the agents' network limit cannot be applied, so the server must refuse to run.
+if timeout 60 docker run --rm -e HOST=0.0.0.0 "$image" >"$work/nocap.log" 2>&1; then fail "server ran without the agent network limit"; fi
+grep -q "could not be applied" "$work/nocap.log" || { cat "$work/nocap.log"; fail "no egress error without NET_ADMIN"; }
+
 echo "== start"
-docker run -d --name "$name" -p 127.0.0.1:3310:3310 \
+docker run -d --name "$name" -p 127.0.0.1:3310:3310 --cap-add NET_ADMIN \
 	-e HOST=0.0.0.0 -e PUBLIC_URL=http://127.0.0.1:3310 -e WEBHOOK_SECRET_HOME=smoke \
 	-e SECRETS_KEY="$(openssl rand -hex 32)" \
 	-v "$work/data:/data" -v "$work/config:/config:ro" \
@@ -99,6 +106,32 @@ curl -sf -H "$auth" http://127.0.0.1:3310/v1/apps | grep -q '"apps":\[\]' || fai
 # The agents' endpoint listens on loopback inside the container and wants a run token.
 proxy=$(docker exec "$name" bun -e 'const r = await fetch("http://127.0.0.1:3311/mcp", {method: "POST", body: "{}"}); console.log(r.status)')
 [ "$proxy" = 401 ] || fail "apps proxy without a token returned $proxy"
+
+echo "== agent network"
+# A listener on the host, reachable from the container through the Docker gateway.
+gw=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "$name")
+python3 -m http.server 8099 --bind 0.0.0.0 --directory "$work/config" >/dev/null 2>&1 &
+http_pid=$!
+sleep 1
+probe() { # <user> <url> → the HTTP status, or "blocked"/"error: ..."
+	docker exec -u "$1" -e HOME=/tmp "$name" bun -e '
+		try { const r = await fetch(process.argv[1], { signal: AbortSignal.timeout(8000) }); console.log(r.status) }
+		catch (e) { console.log(/EHOSTUNREACH|EACCES|EPERM|unreachable/i.test(String(e)) ? "blocked" : "error: " + e) }' "$2"
+}
+host_by_server=$(probe bun "http://$gw:8099/")
+host_by_agent=$(probe sb-u1 "http://$gw:8099/")
+kill "$http_pid" 2>/dev/null || true
+echo "host listener: server $host_by_server, agent $host_by_agent"
+[ "$host_by_agent" = blocked ] || fail "an agent account reached the host: $host_by_agent"
+[ "$(probe sb-u1 http://127.0.0.1:3310/healthz)" = blocked ] || fail "an agent account reached the server port"
+[ "$(probe sb-u1 http://192.168.0.1/)" = blocked ] || fail "an agent account reached a private address"
+[ "$(docker exec -u sb-u1 -e HOME=/tmp "$name" bun -e 'const r = await fetch("http://127.0.0.1:3311/mcp", {method: "POST", body: "{}"}); console.log(r.status)')" = 401 ] || fail "an agent account cannot reach the apps proxy"
+internet=$(probe sb-u1 https://example.com/)
+[ "$internet" = 200 ] || fail "an agent account cannot reach the internet: $internet"
+# Neither an agent account nor the server's user can change the rules.
+if docker exec -u sb-u1 "$name" nft flush ruleset >/dev/null 2>&1; then fail "an agent account changed the firewall"; fi
+if docker exec "$name" nft flush ruleset >/dev/null 2>&1; then fail "the server user changed the firewall"; fi
+if docker exec -u sb-u1 "$name" sudo -n /usr/local/sbin/springbud-egress 3311 >/dev/null 2>&1; then fail "an agent account ran the egress helper"; fi
 
 echo "== user 1 adopted the single-user agent home"
 as_root() { docker exec -u 0 "$name" "$@"; }
