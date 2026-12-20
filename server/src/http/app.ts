@@ -18,6 +18,7 @@ import {
 	CONVERSATION_MODES,
 	type ConversationMode,
 	type Env,
+	normalizeIp,
 	type TargetConfig,
 } from "../config.ts";
 import {
@@ -160,12 +161,11 @@ export function createApp(d: AppDeps) {
 	}
 
 	function clientIp(req: Request, server: Server<unknown> | null): string {
-		const peer = server?.requestIP(req)?.address ?? "unknown";
-		// Behind the tunnel every connection comes from loopback; only then is the header trusted.
-		const isLoopback =
-			peer === "127.0.0.1" || peer === "::1" || peer === "::ffff:127.0.0.1";
+		const peer = normalizeIp(server?.requestIP(req)?.address ?? "unknown");
+		// Behind the tunnel every connection comes from the local proxy (loopback, or the Docker
+		// network's gateway for a published port); only then is the header trusted.
 		const cf = req.headers.get("cf-connecting-ip");
-		if (isLoopback && cf) {
+		if (cf && d.env.trustedProxies.has(peer)) {
 			// Group IPv6 by /64: one home connection rotates through many addresses.
 			return cf.includes(":")
 				? `${cf.split(":").slice(0, 4).join(":")}::/64`

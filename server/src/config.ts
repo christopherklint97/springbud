@@ -137,6 +137,20 @@ const envSchema = z.object({
 	AGENT_LAUNCHER: z.string().default("/usr/local/libexec/springbud-agent"),
 	/** The root-only account helper, run through sudo (docker/springbud-account). */
 	AGENT_ACCOUNT_HELPER: z.string().default("/usr/local/sbin/springbud-account"),
+	/**
+	 * restricted: the agent accounts may reach only the internet and the apps proxy, not the host,
+	 * its loopback services or the local network (docker/springbud-egress, applied at start; the
+	 * container needs its own network and NET_ADMIN). open: no limit. Only with accounts isolation.
+	 */
+	AGENT_EGRESS: z.enum(["restricted", "open"]).default("restricted"),
+	/** The root-only egress helper, run through sudo (docker/springbud-egress). */
+	AGENT_EGRESS_HELPER: z.string().default("/usr/local/sbin/springbud-egress"),
+	/**
+	 * Peers whose CF-Connecting-IP header is trusted (comma-separated addresses), i.e. the local
+	 * tunnel or reverse proxy. "gateway" is the container's default gateway: the address a
+	 * published port's connections come from on a Docker bridge network.
+	 */
+	TRUSTED_PROXIES: z.string().default("127.0.0.1,::1"),
 	/** Where the unmodified CLI binaries are (only read in AGENT_ISOLATION=none). */
 	AGENT_CLI_DIR: z.string().default("/opt/agent-cli"),
 	/** Agent CLI runs at the same time across all users (each user: one at a time). */
@@ -183,10 +197,64 @@ const envSchema = z.object({
 });
 
 export type Env = z.infer<typeof envSchema> & {
+	/** TRUSTED_PROXIES resolved to addresses (IPv4-mapped IPv6 written as IPv4). */
+	trustedProxies: Set<string>;
 	dbPath: string;
 	audioDir: string;
 	summaryModel: string;
 };
+
+/** An address as the server compares it: IPv4-mapped IPv6 (::ffff:a.b.c.d) as plain IPv4. */
+export function normalizeIp(ip: string): string {
+	const v = ip.trim().toLowerCase();
+	return v.startsWith("::ffff:") && v.includes(".") ? v.slice(7) : v;
+}
+
+/** The default IPv4 gateway from a /proc/net/route table, or null. */
+export function defaultGateway(routeTable: string): string | null {
+	for (const line of routeTable.split("\n").slice(1)) {
+		const [, dest, gw, flags] = line.trim().split(/\s+/);
+		// RTF_UP | RTF_GATEWAY
+		if (
+			dest !== "00000000" ||
+			!gw ||
+			(Number.parseInt(flags ?? "0", 16) & 3) !== 3
+		)
+			continue;
+		const n = Number.parseInt(gw, 16);
+		if (!Number.isFinite(n) || n === 0) continue;
+		// Little-endian, as the kernel prints it.
+		return [n & 255, (n >>> 8) & 255, (n >>> 16) & 255, n >>> 24].join(".");
+	}
+	return null;
+}
+
+export function parseTrustedProxies(
+	value: string,
+	readRoutes: () => string = () => readFileSync("/proc/net/route", "utf8"),
+): Set<string> {
+	const out = new Set<string>();
+	for (const raw of value.split(",")) {
+		const v = raw.trim();
+		if (!v) continue;
+		if (v === "gateway") {
+			let gw: string | null = null;
+			try {
+				gw = defaultGateway(readRoutes());
+			} catch {}
+			if (!gw)
+				throw new Error(
+					'TRUSTED_PROXIES: no default gateway found for "gateway"',
+				);
+			out.add(gw);
+			continue;
+		}
+		if (!/^[0-9a-fA-F:.]+$/.test(v))
+			throw new Error(`TRUSTED_PROXIES: not an IP address: ${v}`);
+		out.add(normalizeIp(v));
+	}
+	return out;
+}
 
 export function loadEnv(
 	source: Record<string, string | undefined> = process.env,
@@ -199,6 +267,7 @@ export function loadEnv(
 		...e,
 		PUBLIC_URL:
 			e.PUBLIC_URL.replace(/\/+$/, "") || `http://${e.HOST}:${e.PORT}`,
+		trustedProxies: parseTrustedProxies(e.TRUSTED_PROXIES),
 		dbPath: join(e.DATA_DIR, "springbud.db"),
 		audioDir: join(e.DATA_DIR, "audio"),
 		summaryModel: e.SUMMARY_MODEL || e.ROUTER_MODEL,

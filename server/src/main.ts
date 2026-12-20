@@ -16,6 +16,7 @@ import { OpenRouterClient } from "./router/openrouter.ts";
 import { createRunner } from "./targets/index.ts";
 import { launchFromEnv } from "./targets/runner.ts";
 import { UnixAccounts } from "./users/accounts.ts";
+import { restrictAgentEgress } from "./users/egress.ts";
 import { listUsers } from "./users/store.ts";
 
 const env = loadEnv();
@@ -29,6 +30,24 @@ const accounts = new UnixAccounts({ launch, helper: env.AGENT_ACCOUNT_HELPER });
 if (!accounts.isolated)
 	log.warn(
 		"AGENT_ISOLATION=none: agent CLIs run as the server's user, without per-user isolation (development only)",
+	);
+// The agents' network limit comes first: without it no agent may run, so the server stops.
+if (accounts.isolated && env.AGENT_EGRESS === "restricted") {
+	try {
+		await restrictAgentEgress({
+			helper: env.AGENT_EGRESS_HELPER,
+			appsProxyPort: env.APPS_PROXY_PORT,
+		});
+	} catch (err) {
+		log.error(
+			"stopping: set AGENT_EGRESS=open to run agents without the network limit (not recommended)",
+			{ error: (err as Error).message },
+		);
+		process.exit(1);
+	}
+} else if (accounts.isolated)
+	log.warn(
+		"AGENT_EGRESS=open: agents can reach the host's loopback services and the local network",
 	);
 try {
 	await accounts.sync(listUsers(db));
@@ -139,6 +158,7 @@ log.info("springbud started", {
 	ntfy: Boolean(env.NTFY_URL),
 	apps: apps.enabled,
 	isolation: env.AGENT_ISOLATION,
+	egress: accounts.isolated ? env.AGENT_EGRESS : "n/a",
 });
 if (!env.OPENROUTER_API_KEY)
 	log.warn(

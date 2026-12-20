@@ -10,12 +10,20 @@ services:
     init: true
     env_file: .env.production
     environment:
-      # Host networking, bound to loopback: only local processes (e.g. a Cloudflare tunnel or a
-      # reverse proxy) reach it. Peers then connect from 127.0.0.1, the only peer whose
-      # CF-Connecting-IP header the server trusts for rate limiting.
-      HOST: 127.0.0.1
+      # Its own Docker network, published on the host's loopback only: a local Cloudflare tunnel
+      # or reverse proxy reaches it at 127.0.0.1:3310, and its connections arrive from the
+      # network's gateway, the only peer whose CF-Connecting-IP header the server trusts for rate
+      # limiting.
+      HOST: 0.0.0.0
       PORT: "3310"
-    network_mode: host
+      TRUSTED_PROXIES: gateway
+    ports:
+      - "127.0.0.1:3310:3310"
+    # NET_ADMIN only for the root-owned springbud-egress helper, which at start limits the users'
+    # agent accounts to the internet and the apps proxy (no host, loopback services or LAN) with
+    # firewall rules in this container's own network namespace. Agent accounts cannot use it.
+    cap_add:
+      - NET_ADMIN
     volumes:
       - ./data:/data # database and audio (uid 1000, the server)
       - ./agent-home:/agent-home # each user's agent home, u<id>/ (owned by that user's account; never read by the server)
