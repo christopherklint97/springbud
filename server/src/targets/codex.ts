@@ -2,14 +2,15 @@ import type { CodexTargetConfig } from "../config.ts";
 import { APPS_SERVER } from "./claude.ts";
 import {
 	agentPrompt,
-	childEnv,
 	errorExcerpt,
 	type HandoffInput,
 	type HandoffOutput,
+	type Launch,
 	type RunResult,
 	type RunSpec,
 	runProcess,
 	type TargetRunner,
+	userWorkdir,
 	validSessionRef,
 } from "./runner.ts";
 
@@ -24,6 +25,8 @@ export function buildCodexArgs(
 	t: CodexTargetConfig,
 	threadId: string | null,
 	apps?: { url: string } | null,
+	/** The user's own copy of the target's working directory. */
+	workdir: string = t.workdir,
 ): string[] {
 	const common = [
 		"--json",
@@ -48,10 +51,10 @@ export function buildCodexArgs(
 	if (t.model) common.push("-m", t.model);
 	return threadId
 		? ["exec", "resume", ...common, threadId, "-"]
-		: ["exec", ...common, "-s", t.sandbox, "-C", t.workdir, "-"];
+		: ["exec", ...common, "-s", t.sandbox, "-C", workdir, "-"];
 }
 
-/** The environment variable Codex reads the run's proxy token from. */
+/** The environment variable Codex reads the run's proxy token from (set by the launcher). */
 export const APPS_TOKEN_ENV = "SPRINGBUD_MCP_TOKEN";
 
 export type CodexResult = {
@@ -94,28 +97,26 @@ export class CodexRunner implements TargetRunner {
 	constructor(
 		private readonly target: CodexTargetConfig,
 		private readonly opts: {
-			bin: string;
-			agentHome: string;
-			timeZone: string;
+			launch: Launch;
 			timeoutMs: number;
-			runAs?: string;
 			run?: (spec: RunSpec) => Promise<RunResult>;
 		},
 	) {}
 
 	spec(input: HandoffInput, threadId: string | null): RunSpec {
+		const account = input.user.account;
+		const workdir = userWorkdir(this.target.workdir, account, this.opts.launch);
 		return {
-			bin: this.opts.bin,
-			args: buildCodexArgs(this.target, threadId, input.apps),
-			cwd: this.target.workdir,
-			env: {
-				...childEnv(this.opts.agentHome, this.opts.timeZone),
-				...(input.apps ? { [APPS_TOKEN_ENV]: input.apps.token } : {}),
-			},
+			cli: "codex",
+			args: buildCodexArgs(this.target, threadId, input.apps, workdir),
+			workdir,
 			stdin: agentPrompt(input),
+			// The launcher puts it in Codex's environment as APPS_TOKEN_ENV.
+			appsToken: input.apps?.token ?? null,
 			timeoutMs:
 				(this.target.timeoutSeconds ?? 0) * 1000 || this.opts.timeoutMs,
-			runAs: this.opts.runAs,
+			account,
+			launch: this.opts.launch,
 		};
 	}
 

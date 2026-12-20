@@ -418,3 +418,11 @@ button.danger-inline {
 	font-size: 0.85rem;
 	margin: 0.25rem 0 0.5rem;
 }
+
+.qr {
+	display: block;
+	width: 180px;
+	height: 180px;
+	background: #fff;
+	border-radius: 0.5rem;
+}

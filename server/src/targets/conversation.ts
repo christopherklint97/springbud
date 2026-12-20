@@ -31,6 +31,7 @@ export function localDate(now: Date, timeZone: string): string {
  */
 export function resolveConversation(
 	db: Database,
+	userId: number,
 	targetId: string,
 	mode: ConversationMode,
 	noteId: string,
@@ -49,9 +50,13 @@ export function resolveConversation(
 		case "recent": {
 			const last = db
 				.query(
-					"SELECT conv_key FROM conversations WHERE target_id = ? AND conv_key LIKE 'recent:%' AND last_used_at >= ? ORDER BY last_used_at DESC LIMIT 1",
+					"SELECT conv_key FROM conversations WHERE user_id = ? AND target_id = ? AND conv_key LIKE 'recent:%' AND last_used_at >= ? ORDER BY last_used_at DESC LIMIT 1",
 				)
-				.get(targetId, opts.now - opts.recentWindowMinutes * 60_000) as {
+				.get(
+					userId,
+					targetId,
+					opts.now - opts.recentWindowMinutes * 60_000,
+				) as {
 				conv_key: string;
 			} | null;
 			key = last?.conv_key ?? `recent:${noteId}`;
@@ -60,62 +65,105 @@ export function resolveConversation(
 	}
 	const row = db
 		.query(
-			"SELECT session_ref FROM conversations WHERE target_id = ? AND conv_key = ?",
+			"SELECT session_ref FROM conversations WHERE user_id = ? AND target_id = ? AND conv_key = ?",
 		)
-		.get(targetId, key) as { session_ref: string | null } | null;
+		.get(userId, targetId, key) as { session_ref: string | null } | null;
 	return { key, sessionRef: row?.session_ref ?? null };
 }
 
 /** Remembers the session a run used (or created) and marks the conversation as just used. */
 export function recordConversation(
 	db: Database,
+	userId: number,
 	targetId: string,
 	key: string,
 	sessionRef: string | null,
 	now = Date.now(),
 ): void {
 	db.query(
-		`INSERT INTO conversations (target_id, conv_key, session_ref, created_at, last_used_at)
-		VALUES (?, ?, ?, ?, ?)
-		ON CONFLICT (target_id, conv_key) DO UPDATE SET
+		`INSERT INTO conversations (user_id, target_id, conv_key, session_ref, created_at, last_used_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (user_id, target_id, conv_key) DO UPDATE SET
 			session_ref = COALESCE(excluded.session_ref, conversations.session_ref),
 			last_used_at = excluded.last_used_at`,
-	).run(targetId, key, sessionRef, now, now);
+	).run(userId, targetId, key, sessionRef, now, now);
 }
 
 /** "Start fresh": forget every conversation of a target. The CLI's own files stay. */
-export function resetConversations(db: Database, targetId: string): number {
-	return db.query("DELETE FROM conversations WHERE target_id = ?").run(targetId)
-		.changes;
+export function resetConversations(
+	db: Database,
+	userId: number,
+	targetId: string,
+): number {
+	return db
+		.query("DELETE FROM conversations WHERE user_id = ? AND target_id = ?")
+		.run(userId, targetId).changes;
+}
+
+export function getUserSetting(
+	db: Database,
+	userId: number,
+	key: string,
+): string | null {
+	const row = db
+		.query("SELECT value FROM user_settings WHERE user_id = ? AND key = ?")
+		.get(userId, key) as { value: string } | null;
+	return row?.value ?? null;
+}
+
+export function setUserSetting(
+	db: Database,
+	userId: number,
+	key: string,
+	value: string,
+): void {
+	db.query(
+		"INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value",
+	).run(userId, key, value);
 }
 
 export function getModeOverride(
 	db: Database,
+	userId: number,
 	targetId: string,
 ): ConversationMode | null {
-	const row = db
-		.query("SELECT value FROM settings WHERE key = ?")
-		.get(`mode:${targetId}`) as {
-		value: string;
-	} | null;
-	return row && (CONVERSATION_MODES as readonly string[]).includes(row.value)
-		? (row.value as ConversationMode)
+	const value = getUserSetting(db, userId, `mode:${targetId}`);
+	return value && (CONVERSATION_MODES as readonly string[]).includes(value)
+		? (value as ConversationMode)
 		: null;
 }
 
 export function setModeOverride(
 	db: Database,
+	userId: number,
 	targetId: string,
 	mode: ConversationMode,
 ): void {
-	db.query(
-		"INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-	).run(`mode:${targetId}`, mode);
+	setUserSetting(db, userId, `mode:${targetId}`, mode);
 }
 
 export function effectiveMode(
 	db: Database,
+	userId: number,
 	target: TargetConfig,
 ): ConversationMode {
-	return getModeOverride(db, target.id) ?? target.mode;
+	return getModeOverride(db, userId, target.id) ?? target.mode;
+}
+
+/** Targets are on for every user unless that user turned one off. */
+export function targetEnabled(
+	db: Database,
+	userId: number,
+	targetId: string,
+): boolean {
+	return getUserSetting(db, userId, `enabled:${targetId}`) !== "0";
+}
+
+export function setTargetEnabled(
+	db: Database,
+	userId: number,
+	targetId: string,
+	enabled: boolean,
+): void {
+	setUserSetting(db, userId, `enabled:${targetId}`, enabled ? "1" : "0");
 }

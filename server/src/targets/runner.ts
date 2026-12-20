@@ -1,4 +1,5 @@
-import type { ConversationMode } from "../config.ts";
+import { isAbsolute, join, relative } from "node:path";
+import type { ConversationMode, Env } from "../config.ts";
 import type { Conversation } from "./conversation.ts";
 
 export type HandoffInput = {
@@ -9,6 +10,8 @@ export type HandoffInput = {
 	language: string | null;
 	mode: ConversationMode;
 	conversation: Conversation;
+	/** Whose note it is: the run uses this user's agent account, home and workspace. */
+	user: { id: number; name: string; account: AgentAccount };
 	/** The local Springbud MCP endpoint for connected apps, with this run's token. */
 	apps?: { url: string; token: string } | null;
 };
@@ -24,15 +27,80 @@ export interface TargetRunner {
 	run(input: HandoffInput): Promise<HandoffOutput>;
 }
 
+export type AgentCli = "claude" | "codex";
+
+/** The Unix account and directories one user's agent CLIs use. */
+export type AgentAccount = {
+	userId: number;
+	/** sb-u<id> */
+	name: string;
+	/** <AGENT_HOME>/u<id>: the CLIs' sign-in, settings and sessions. */
+	home: string;
+	/** <WORKSPACE_DIR>/u<id>: the targets' working directories. */
+	workspace: string;
+};
+
+/** How CLIs are started: the launcher, and whether through sudo as the user's own account. */
+export type Launch = {
+	isolation: "accounts" | "none";
+	launcher: string;
+	homeRoot: string;
+	workspaceRoot: string;
+	/** Only used without isolation; the image's launcher has /opt/agent-cli built in. */
+	cliDir: string;
+	timeZone: string;
+};
+
+export function launchFromEnv(env: Env): Launch {
+	return {
+		isolation: env.AGENT_ISOLATION,
+		launcher: env.AGENT_LAUNCHER,
+		homeRoot: env.AGENT_HOME,
+		workspaceRoot: env.WORKSPACE_DIR,
+		cliDir: env.AGENT_CLI_DIR,
+		timeZone: env.TIMEZONE,
+	};
+}
+
+export function agentAccount(userId: number, launch: Launch): AgentAccount {
+	return {
+		userId,
+		name: `sb-u${userId}`,
+		home: join(launch.homeRoot, `u${userId}`),
+		workspace: join(launch.workspaceRoot, `u${userId}`),
+	};
+}
+
+/**
+ * A target's working directory for one user: the configured path is inside WORKSPACE_DIR, and
+ * each user gets their own copy of it (/workspace/claude → /workspace/u<id>/claude).
+ */
+export function userWorkdir(
+	configured: string,
+	account: AgentAccount,
+	launch: Launch,
+): string {
+	const root = launch.workspaceRoot.replace(/\/+$/, "");
+	const rel = relative(root, configured);
+	if (!rel || rel.startsWith("..") || isAbsolute(rel))
+		throw new Error(
+			`the working directory ${configured} is not inside ${root}; each user gets their own copy of it there`,
+		);
+	return join(account.workspace, rel);
+}
+
 export type RunSpec = {
-	bin: string;
+	cli: AgentCli;
 	args: string[];
-	cwd: string;
-	env: Record<string, string>;
+	/** The working directory (inside the user's workspace), or null for the user's home. */
+	workdir: string | null;
+	/** What the CLI reads on stdin (the prompt). */
 	stdin: string;
+	/** The run's connected-apps token: handed to the launcher on stdin, never in argv. */
+	appsToken?: string | null;
 	timeoutMs: number;
-	/** Run as this user (via sudo) instead of the server's own user. */
-	runAs?: string;
+	account: AgentAccount;
+	launch: Launch;
 };
 
 /** Session and thread ids read back from a CLI go into argv: never let one look like a flag. */
@@ -42,36 +110,50 @@ export function validSessionRef(ref: string | null | undefined): string | null {
 	return ref && SESSION_REF.test(ref) ? ref : null;
 }
 
+/** The argv placeholder the launcher replaces with the connected apps' MCP config file. */
+export function appsConfigArg(url: string): string {
+	return `@springbud-apps:${url}`;
+}
+
 /**
- * The command line and environment to spawn. With runAs, the CLI runs as that user through
- * sudo, so it cannot read the server's files, environment or memory (and the server cannot
- * read the CLI's sign-in). The child environment is set with `env -i` and contains no secrets;
- * `timeout` inside the sudo session stops the run even if sudo itself is killed.
+ * The command line, environment and stdin to spawn. The launcher (docker/springbud-agent) starts
+ * the CLI in the user's home and workspace with a minimal environment that contains no server
+ * secret. With isolation it runs through sudo as the user's own account (sb-u<id>), so the CLI
+ * cannot read the server's files, environment or memory, nor another user's home, and the server
+ * cannot read the CLI's sign-in. Nothing secret is in argv (every account can read /proc/<pid>/
+ * cmdline): the apps token is the first line of stdin.
  */
 export function commandFor(spec: RunSpec): {
 	argv: string[];
 	env: Record<string, string>;
+	stdin: string;
 } {
-	if (!spec.runAs) return { argv: [spec.bin, ...spec.args], env: spec.env };
 	const seconds = Math.max(1, Math.ceil(spec.timeoutMs / 1000));
+	const launch = [
+		spec.launch.launcher,
+		spec.cli,
+		String(seconds),
+		spec.launch.timeZone,
+		spec.workdir ?? "-",
+		...spec.args,
+	];
+	const stdin = `${spec.appsToken ?? ""}\n${spec.stdin}`;
+	if (spec.launch.isolation === "accounts")
+		return {
+			argv: ["sudo", "-n", "-u", spec.account.name, "--", ...launch],
+			env: { PATH: "/usr/bin:/bin" },
+			stdin,
+		};
 	return {
-		argv: [
-			"sudo",
-			"-n",
-			"-u",
-			spec.runAs,
-			"--",
-			"/usr/bin/env",
-			"-i",
-			...Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
-			"timeout",
-			"-k",
-			"5",
-			String(seconds),
-			spec.bin,
-			...spec.args,
-		],
-		env: { PATH: "/usr/bin:/bin" },
+		argv: launch,
+		env: {
+			PATH: "/usr/local/bin:/usr/bin:/bin",
+			SPRINGBUD_ACCOUNT_ID: String(spec.account.userId),
+			SPRINGBUD_HOME_ROOT: spec.launch.homeRoot,
+			SPRINGBUD_WORKSPACE_ROOT: spec.launch.workspaceRoot,
+			SPRINGBUD_CLI_DIR: spec.launch.cliDir,
+		},
+		stdin,
 	};
 }
 
@@ -83,28 +165,6 @@ export type RunResult = {
 };
 
 const MAX_OUTPUT = 1024 * 1024;
-
-/**
- * The whole environment a CLI agent gets. Built from scratch rather than filtered from
- * process.env, so no server secret (OpenRouter key, webhook secrets, ntfy token) and no
- * ANTHROPIC_API_KEY (which would override the user's own sign-in) can leak into it.
- * HOME points at the agent home volume where the user signed the CLIs in themselves.
- */
-export function childEnv(
-	agentHome: string,
-	timeZone: string,
-): Record<string, string> {
-	return {
-		PATH: "/usr/local/bin:/usr/bin:/bin",
-		HOME: agentHome,
-		LANG: "C.UTF-8",
-		TZ: timeZone,
-		TERM: "dumb",
-		NO_COLOR: "1",
-		// The image pins the CLI versions; updates come with a new image.
-		DISABLE_AUTOUPDATER: "1",
-	};
-}
 
 /** The voice note as a task for a CLI agent. The prompt goes in on stdin, never in argv. */
 export function agentPrompt(input: HandoffInput): string {
@@ -146,9 +206,9 @@ async function readCapped(stream: ReadableStream<Uint8Array>): Promise<string> {
 
 /** Runs a CLI with a hard timeout (TERM, then KILL after 5 s). */
 export async function runProcess(spec: RunSpec): Promise<RunResult> {
-	const { argv, env } = commandFor(spec);
+	const { argv, env, stdin } = commandFor(spec);
 	const proc = Bun.spawn(argv, {
-		cwd: spec.cwd,
+		cwd: "/",
 		env,
 		stdin: "pipe",
 		stdout: "pipe",
@@ -161,7 +221,7 @@ export async function runProcess(spec: RunSpec): Promise<RunResult> {
 		setTimeout(() => proc.kill("SIGKILL"), 5000).unref();
 	}, spec.timeoutMs);
 	try {
-		proc.stdin.write(spec.stdin);
+		proc.stdin.write(stdin);
 		await proc.stdin.end();
 	} catch {
 		// the process may exit before reading stdin
@@ -175,7 +235,7 @@ export async function runProcess(spec: RunSpec): Promise<RunResult> {
 	return { code: timedOut ? null : code, stdout, stderr, timedOut };
 }
 
-/** One agent run at a time: the CLIs are heavy and share the user's plan limits. */
+/** One at a time, in order. */
 export class Mutex {
 	private tail: Promise<void> = Promise.resolve();
 
@@ -186,6 +246,57 @@ export class Mutex {
 			() => undefined,
 		);
 		return next;
+	}
+}
+
+/** Up to `max` at a time, in order. */
+export class Semaphore {
+	private active = 0;
+	private readonly waiting: (() => void)[] = [];
+
+	constructor(private readonly max: number) {}
+
+	async run<T>(fn: () => Promise<T>): Promise<T> {
+		if (this.active >= this.max)
+			await new Promise<void>((resolve) => this.waiting.push(resolve));
+		this.active++;
+		try {
+			return await fn();
+		} finally {
+			this.active--;
+			this.waiting.shift()?.();
+		}
+	}
+
+	get running(): number {
+		return this.active;
+	}
+}
+
+/**
+ * Agent runs: one at a time per user (their CLIs share one account, sessions and plan limits),
+ * and at most `max` CLI runs at once across users (the CLIs are heavy; the host has little
+ * memory). Webhook hand-offs take the user's turn but not a CLI slot.
+ */
+export class RunSlots {
+	private readonly users = new Map<number, Mutex>();
+	private readonly cli: Semaphore;
+
+	constructor(max: number) {
+		this.cli = new Semaphore(max);
+	}
+
+	run<T>(userId: number, usesCli: boolean, fn: () => Promise<T>): Promise<T> {
+		let lock = this.users.get(userId);
+		if (!lock) {
+			lock = new Mutex();
+			this.users.set(userId, lock);
+		}
+		return lock.run(() => (usesCli ? this.cli.run(fn) : fn()));
+	}
+
+	get cliRunning(): number {
+		return this.cli.running;
 	}
 }
 

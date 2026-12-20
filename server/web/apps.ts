@@ -1,4 +1,4 @@
-// "Connected apps" (admin devices only): remote MCP servers the user signs in to once. Tokens
+// "Connected apps" (each user their own): remote MCP servers the user signs in to once. Tokens
 // stay on the server; this screen only starts sign-ins and sets which tools the router and each
 // agent may use.
 import type { Ui } from "./connections.ts";

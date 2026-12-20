@@ -2,13 +2,17 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "bun";
-import { AppError, type AppGateway } from "../apps/gateway.ts";
+import {
+	AppError,
+	type AppGateway,
+	type ConnectResult,
+	flowCookieName,
+} from "../apps/gateway.ts";
 import {
 	authenticate,
-	type Device,
-	listDevices,
+	createPairingCode,
 	redeemPairingCode,
-	revokeDevice,
+	type Session,
 } from "../auth/tokens.ts";
 import {
 	CONVERSATION_MODES,
@@ -25,20 +29,27 @@ import { log } from "../log.ts";
 import { deleteAudio, saveAudio, sniffAudio } from "../notes/audio.ts";
 import type { NoteEvents } from "../notes/events.ts";
 import type { Pipeline } from "../notes/pipeline.ts";
-import {
-	getByIdempotencyKey,
-	getNote,
-	insertNote,
-	listNotes,
-	TransitionError,
-	toView,
-} from "../notes/store.ts";
-import {
-	effectiveMode,
-	resetConversations,
-	setModeOverride,
-} from "../targets/conversation.ts";
+import { getNote, TransitionError, toView } from "../notes/store.ts";
 import { targetView } from "../targets/index.ts";
+import type { UnixAccounts } from "../users/accounts.ts";
+import {
+	countNote,
+	limitsFor,
+	overQuota,
+	today,
+	UserData,
+} from "../users/data.ts";
+import { addUser, removeUser } from "../users/lifecycle.ts";
+import {
+	getUser,
+	listUsers,
+	renameUser,
+	setUserAdmin,
+	setUserDisabled,
+	setUserLimits,
+	UserError,
+	userView,
+} from "../users/store.ts";
 import { RateLimiter } from "./ratelimit.ts";
 
 export type AppDeps = {
@@ -49,9 +60,11 @@ export type AppDeps = {
 	events: NoteEvents;
 	webDir: string;
 	version: string;
-	/** The agent CLIs' sign-in relay (admin only). */
+	/** Each user's agent account (CLI runs and sign-ins run as it). */
+	accounts: UnixAccounts;
+	/** The agent CLIs' sign-in relay, per user. */
 	agents?: AgentConnections;
-	/** Connected apps (admin only). */
+	/** Connected apps, per user. */
 	apps?: AppGateway;
 	now?: () => number;
 };
@@ -156,7 +169,8 @@ export function createApp(d: AppDeps) {
 		return peer;
 	}
 
-	function requireDevice(ctx: Ctx): Device | Response {
+	/** The device and user of the bearer token; every /v1 route below works as that user. */
+	function requireSession(ctx: Ctx): Session | Response {
 		const key = `auth:${ctx.ip}`;
 		if (!authFailures.allowed(key, now())) {
 			return problem(
@@ -170,22 +184,20 @@ export function createApp(d: AppDeps) {
 		}
 		const header = ctx.req.headers.get("authorization") ?? "";
 		const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
-		const device = token ? authenticate(d.db, token, now()) : null;
-		if (!device) {
+		const session = token ? authenticate(d.db, token, now()) : null;
+		if (!session) {
 			authFailures.hit(key, now());
 			log.warn("auth failed", { ip: ctx.ip, path: ctx.url.pathname });
 			return problem(401, "unauthorized", "Pair this device first.");
 		}
-		return device;
+		return session;
 	}
 
 	function forbidden(): Response {
-		return problem(
-			403,
-			"forbidden",
-			"Only an admin device can do this. Pair one with scripts/pair.ts --admin.",
-		);
+		return problem(403, "forbidden", "Only an admin can do this.");
 	}
+
+	const isAdmin = (s: Session) => s.user.is_admin === 1;
 
 	async function readJson(req: Request): Promise<Record<string, unknown>> {
 		try {
@@ -198,22 +210,26 @@ export function createApp(d: AppDeps) {
 		}
 	}
 
-	/** /v1/connections/agents…: the CLIs' own sign-in, relayed. Admin only. */
+	/**
+	 * /v1/connections/agents…: the CLIs' own sign-in, relayed. Each user signs in to their own
+	 * accounts, as their own agent account, and only sees their own sign-ins.
+	 */
 	async function agentRoutes(
 		ctx: Ctx,
-		device: Device,
+		session: Session,
 	): Promise<Response | null> {
 		const { url, req } = ctx;
 		const path = url.pathname;
 		if (!path.startsWith("/v1/connections/agents")) return null;
-		if (!device.is_admin) return forbidden();
+		const { device, user } = session;
 		const agents = d.agents;
 		if (!agents) return problem(503, "unavailable", "Agent sign-in is off.");
+		const account = d.accounts.account(user.id);
 		if (path === "/v1/connections/agents" && req.method === "GET") {
 			const list = await Promise.all(
 				AGENT_PROVIDERS.map(async (p) => ({
-					...(await agents.status(p)),
-					login: agents.current(p),
+					...(await agents.status(account, p)),
+					login: agents.current(user.id, p),
 				})),
 			);
 			return json({ agents: list });
@@ -226,73 +242,110 @@ export function createApp(d: AppDeps) {
 		const action = m[2];
 		if (action === "status" && req.method === "GET")
 			return json({
-				...(await agents.status(provider)),
-				login: agents.current(provider),
+				...(await agents.status(account, provider)),
+				login: agents.current(user.id, provider),
 			});
 		if (action === "login" && req.method === "GET")
-			return json({ login: agents.current(provider) });
+			return json({ login: agents.current(user.id, provider) });
 		if (action === "login" && req.method === "POST") {
 			const body = await readJson(req);
 			const method = body.method === "console" ? "console" : "subscription";
-			log.info("agent sign-in requested", { provider, device: device.id });
+			log.info("agent sign-in requested", {
+				provider,
+				device: device.id,
+				user: user.id,
+			});
 			try {
-				return json({ login: agents.start(provider, method) }, 202);
+				return json({ login: agents.start(account, provider, method) }, 202);
 			} catch (err) {
 				return problem(503, "unavailable", (err as Error).message);
 			}
 		}
 		if (action === "login" && req.method === "DELETE")
-			return json({ login: agents.cancel(provider) });
+			return json({ login: agents.cancel(user.id, provider) });
 		if (action === "login/code" && req.method === "POST") {
 			const body = await readJson(req);
 			try {
 				// The code goes to the CLI's stdin and nowhere else (not logged, not stored).
-				return json({ login: agents.submitCode(provider, body.code) }, 202);
+				return json(
+					{ login: agents.submitCode(user.id, provider, body.code) },
+					202,
+				);
 			} catch (err) {
 				return problem(409, "conflict", (err as Error).message);
 			}
 		}
 		if (action === "logout" && req.method === "POST") {
-			log.info("agent sign-out requested", { provider, device: device.id });
-			return json(await agents.logout(provider));
+			log.info("agent sign-out requested", {
+				provider,
+				device: device.id,
+				user: user.id,
+			});
+			return json(await agents.logout(account, provider));
 		}
 		return problem(405, "method_not_allowed", "Method not allowed.");
 	}
 
-	/** /v1/apps…: connected apps (remote MCP servers). Admin only. */
-	async function appRoutes(ctx: Ctx, device: Device): Promise<Response | null> {
+	/**
+	 * The answer to an add or connect. An OAuth sign-in sets a cookie on this browser: the callback
+	 * only completes in the browser that started it.
+	 */
+	function connectResponse(res: ConnectResult, status: number): Response {
+		const headers: Record<string, string> = {};
+		if (res.cookie) {
+			const secure = d.env.PUBLIC_URL.startsWith("https://") ? "; Secure" : "";
+			headers["Set-Cookie"] =
+				`${res.cookie.name}=${res.cookie.value}; Path=/oauth/callback; Max-Age=${res.cookie.maxAgeSeconds}; HttpOnly; SameSite=Lax${secure}`;
+		}
+		return json(
+			{ app: res.app, authorizeUrl: res.authorizeUrl },
+			status,
+			headers,
+		);
+	}
+
+	/** /v1/apps…: the user's own connected apps (remote MCP servers). */
+	async function appRoutes(
+		ctx: Ctx,
+		session: Session,
+	): Promise<Response | null> {
 		const { url, req } = ctx;
 		const path = url.pathname;
 		if (path !== "/v1/apps" && !path.startsWith("/v1/apps/")) return null;
-		if (!device.is_admin) return forbidden();
-		const apps = d.apps;
-		if (!apps?.enabled)
+		const { device, user } = session;
+		const gateway = d.apps;
+		if (!gateway?.enabled)
 			return problem(
 				503,
 				"unavailable",
 				"Connected apps are off: set SECRETS_KEY on the server.",
 			);
+		const apps = gateway.forUser(user.id);
+		const binding = { deviceId: device.id };
 		try {
 			if (path === "/v1/apps" && req.method === "GET")
 				return json({
 					apps: apps.list(),
-					consumers: apps.consumers(),
-					redirectUri: apps.redirectUri,
+					consumers: gateway.consumers(),
+					redirectUri: gateway.redirectUri,
 				});
 			if (path === "/v1/apps/presets" && req.method === "GET")
 				return json({ presets: apps.presets() });
 			if (path === "/v1/apps" && req.method === "POST") {
 				const body = await readJson(req);
 				const str = (v: unknown) => (typeof v === "string" ? v : undefined);
-				log.info("app add requested", { device: device.id });
+				log.info("app add requested", { device: device.id, user: user.id });
 				// A pasted token goes to the gateway (encrypted at rest) and nowhere else.
-				const res = await apps.add({
-					preset: str(body.preset),
-					url: str(body.url),
-					name: str(body.name),
-					token: str(body.token),
-				});
-				return json(res, 201);
+				const res = await apps.add(
+					{
+						preset: str(body.preset),
+						url: str(body.url),
+						name: str(body.name),
+						token: str(body.token),
+					},
+					binding,
+				);
+				return connectResponse(res, 201);
 			}
 			const m = path.match(
 				/^\/v1\/apps\/([a-z][a-z0-9_]{0,31})(?:\/(connect|refresh|permissions))?$/,
@@ -305,18 +358,24 @@ export function createApp(d: AppDeps) {
 				return app ? json({ app }) : problem(404, "not_found", "No such app.");
 			}
 			if (!action && req.method === "DELETE") {
-				log.info("app remove requested", { app: id, device: device.id });
+				log.info("app remove requested", {
+					app: id,
+					device: device.id,
+					user: user.id,
+				});
 				return apps.remove(id)
 					? json({ removed: true })
 					: problem(404, "not_found", "No such app.");
 			}
 			if (action === "connect" && req.method === "POST") {
 				const body = await readJson(req);
-				return json(
+				return connectResponse(
 					await apps.connect(
 						id,
 						typeof body.token === "string" ? body.token : undefined,
+						binding,
 					),
+					200,
 				);
 			}
 			if (action === "refresh" && req.method === "POST")
@@ -342,27 +401,199 @@ export function createApp(d: AppDeps) {
 		}
 	}
 
-	/** The OAuth redirect back from an app's provider. Bound to the flow by its state. */
+	/** What the admin sees about a user: status only, never notes, transcripts or secrets. */
+	async function adminUserView(id: number, withAgents: boolean) {
+		const u = getUser(d.db, id);
+		if (!u) return null;
+		const data = new UserData(d.db, u);
+		const account = d.accounts.account(u.id);
+		return {
+			...userView(u),
+			devices: data.devices().filter((x) => x.revoked_at === null).length,
+			usage: data.usage(today(d.env, now())),
+			effectiveLimits: limitsFor(u, d.env),
+			apps: d.apps?.enabled === true ? d.apps.forUser(u.id).statuses() : [],
+			agents:
+				withAgents && d.agents
+					? await Promise.all(
+							AGENT_PROVIDERS.map(async (p) => {
+								const st = await (d.agents as AgentConnections).status(
+									account,
+									p,
+								);
+								return { provider: p, connected: st.connected };
+							}),
+						)
+					: null,
+		};
+	}
+
+	/** /v1/users…: household members. Admin only. */
+	async function userRoutes(
+		ctx: Ctx,
+		session: Session,
+	): Promise<Response | null> {
+		const { url, req } = ctx;
+		const path = url.pathname;
+		if (path !== "/v1/users" && !path.startsWith("/v1/users/")) return null;
+		if (!isAdmin(session)) return forbidden();
+		const by = { by: session.user.id };
+		try {
+			if (path === "/v1/users" && req.method === "GET") {
+				const users = await Promise.all(
+					listUsers(d.db).map((u) => adminUserView(u.id, false)),
+				);
+				return json({ users });
+			}
+			if (path === "/v1/users" && req.method === "POST") {
+				const body = await readJson(req);
+				const u = await addUser(d.db, d.accounts, String(body.name ?? ""), {
+					admin: body.isAdmin === true,
+					now: now(),
+				});
+				log.info("user added", { user: u.id, ...by });
+				return json({ user: await adminUserView(u.id, false) }, 201);
+			}
+			const m = path.match(/^\/v1\/users\/(\d{1,4})(?:\/(pairing|status))?$/);
+			if (!m) return problem(404, "not_found", "No such endpoint.");
+			const id = Number(m[1]);
+			const action = m[2];
+			if (!getUser(d.db, id)) return problem(404, "not_found", "No such user.");
+			if (!action && req.method === "GET")
+				return json({ user: await adminUserView(id, false) });
+			if (action === "status" && req.method === "GET")
+				return json({ user: await adminUserView(id, true) });
+			if (action === "pairing" && req.method === "POST") {
+				const body = await readJson(req);
+				const name =
+					typeof body.name === "string" && body.name.trim()
+						? body.name.trim()
+						: "Device";
+				const { code, expiresAt } = createPairingCode(
+					d.db,
+					id,
+					name,
+					d.env.PAIRING_CODE_TTL_MINUTES,
+					now(),
+				);
+				log.info("pairing code created", { user: id, ...by });
+				return json(
+					{
+						code,
+						link: `${d.env.PUBLIC_URL}/pair#code=${code}`,
+						expiresAt: new Date(expiresAt).toISOString(),
+					},
+					201,
+				);
+			}
+			if (!action && req.method === "PATCH") {
+				const body = await readJson(req);
+				if (body.name !== undefined) renameUser(d.db, id, String(body.name));
+				if (typeof body.isAdmin === "boolean")
+					setUserAdmin(d.db, id, body.isAdmin);
+				if (typeof body.disabled === "boolean") {
+					if (body.disabled && id === session.user.id)
+						throw new UserError("You cannot disable yourself.", 409);
+					setUserDisabled(d.db, id, body.disabled, now());
+					if (body.disabled) d.agents?.stopUser(id);
+				}
+				const num = (v: unknown) =>
+					v === null ? null : typeof v === "number" ? v : Number.NaN;
+				if (
+					body.dailyNotes !== undefined ||
+					body.dailySpendUsd !== undefined ||
+					body.ntfyUrl !== undefined
+				)
+					setUserLimits(d.db, id, {
+						dailyNotes:
+							body.dailyNotes === undefined ? undefined : num(body.dailyNotes),
+						dailySpendUsd:
+							body.dailySpendUsd === undefined
+								? undefined
+								: num(body.dailySpendUsd),
+						ntfyUrl:
+							body.ntfyUrl === undefined
+								? undefined
+								: body.ntfyUrl === null || body.ntfyUrl === ""
+									? null
+									: String(body.ntfyUrl),
+					});
+				log.info("user changed", {
+					user: id,
+					fields: Object.keys(body).slice(0, 8).join(","),
+					...by,
+				});
+				return json({ user: await adminUserView(id, false) });
+			}
+			if (!action && req.method === "DELETE") {
+				const body = await readJson(req);
+				const u = getUser(d.db, id);
+				if (id === session.user.id)
+					throw new UserError("You cannot delete yourself.", 409);
+				// The admin types the user's name to confirm.
+				if (
+					typeof body.confirm !== "string" ||
+					body.confirm.toLocaleLowerCase() !== u?.name.toLocaleLowerCase()
+				)
+					return problem(
+						400,
+						"confirm",
+						"Type the user's name to confirm the deletion.",
+					);
+				d.agents?.stopUser(id);
+				d.apps?.forgetUser(id);
+				await removeUser(d.db, d.accounts, id);
+				log.info("user removed", { user: id, ...by });
+				return json({ deleted: id });
+			}
+			return problem(405, "method_not_allowed", "Method not allowed.");
+		} catch (err) {
+			if (err instanceof UserError)
+				return problem(err.status, "user_error", err.message);
+			if (err instanceof Error && err.message === "No such active user.")
+				return problem(409, "user_error", "The user is disabled.");
+			throw err;
+		}
+	}
+
+	/** A cookie of the request, or null. */
+	function cookie(req: Request, name: string): string | null {
+		for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+			const i = part.indexOf("=");
+			if (i > 0 && part.slice(0, i).trim() === name)
+				return part.slice(i + 1).trim() || null;
+		}
+		return null;
+	}
+
+	/**
+	 * The OAuth redirect back from an app's provider. Bound to the flow by its state, and to the
+	 * browser (cookie), device and user that started it.
+	 */
 	async function oauthCallback(ctx: Ctx): Promise<Response> {
 		const q = ctx.url.searchParams;
 		const state = q.get("state") ?? "";
+		if (!d.apps?.enabled || !state || state.length > 200)
+			return problem(400, "bad_request", "This is not a valid sign-in reply.");
+		const name = flowCookieName(state);
+		const browser = cookie(ctx.req, name);
 		const back = (app: string | null, result: string) =>
 			new Response(null, {
 				status: 302,
 				headers: {
 					Location: `/?${new URLSearchParams({ ...(app ? { app } : {}), result })}#connections`,
 					"Cache-Control": "no-store",
+					// The flow is over either way.
+					"Set-Cookie": `${name}=; Path=/oauth/callback; Max-Age=0; HttpOnly; SameSite=Lax`,
 				},
 			});
-		if (!d.apps?.enabled || !state || state.length > 200)
-			return problem(400, "bad_request", "This is not a valid sign-in reply.");
 		const error = q.get("error");
-		if (error) return back(d.apps.failOAuth(state, error), "denied");
+		if (error) return back(d.apps.failOAuth(state, error, browser), "denied");
 		const code = q.get("code") ?? "";
 		if (!code || code.length > 4096)
 			return problem(400, "bad_request", "This is not a valid sign-in reply.");
 		try {
-			const app = await d.apps.completeOAuth(state, code);
+			const app = await d.apps.completeOAuth(state, code, browser);
 			return back(app.id, "connected");
 		} catch (err) {
 			if (err instanceof AppError) return back(null, "error");
@@ -410,19 +641,34 @@ export function createApp(d: AppDeps) {
 		log.info("device paired", {
 			device: res.device.id,
 			name: res.device.name,
-			admin: res.device.is_admin === 1,
+			user: res.user.id,
 		});
 		return json(
 			{
 				token: res.token,
 				device: { id: res.device.id, name: res.device.name },
-				isAdmin: res.device.is_admin === 1,
+				user: { id: res.user.id, name: res.user.name },
+				isAdmin: res.user.is_admin === 1,
 			},
 			201,
 		);
 	}
 
-	async function createNote(ctx: Ctx, device: Device): Promise<Response> {
+	function quotaProblem(session: Session): Response | null {
+		const over = overQuota(d.db, session.user, d.env, now());
+		if (!over) return null;
+		return problem(
+			429,
+			"quota_exceeded",
+			over === "notes"
+				? "You have reached today's note limit. Ask an admin to raise it."
+				: "You have reached today's spending limit. Ask an admin to raise it.",
+		);
+	}
+
+	async function createNote(ctx: Ctx, session: Session): Promise<Response> {
+		const { device } = session;
+		const data = new UserData(d.db, session.user);
 		const type = ctx.req.headers.get("content-type") ?? "";
 		const fields: Record<string, string> = {};
 		let audio: File | null = null;
@@ -461,8 +707,10 @@ export function createApp(d: AppDeps) {
 				"An idempotency key (client UUID) is required.",
 			);
 		}
-		const existing = getByIdempotencyKey(d.db, device.id, idem);
+		const existing = data.noteByIdempotencyKey(device.id, idem);
 		if (existing) return json({ ...toView(existing), duplicate: true }, 200);
+		const quota = quotaProblem(session);
+		if (quota) return quota;
 
 		const transcript = (fields.transcript ?? "").trim();
 		if (transcript.length > 10_000)
@@ -472,7 +720,10 @@ export function createApp(d: AppDeps) {
 				? fields.language
 				: null;
 		const target = fields.target?.trim() || null;
-		if (target && !d.targets.some((t) => t.id === target)) {
+		if (
+			target &&
+			!data.enabledTargets(d.targets).some((t) => t.id === target)
+		) {
 			return problem(
 				400,
 				"unknown_target",
@@ -509,8 +760,7 @@ export function createApp(d: AppDeps) {
 			audioMime = kind.mime;
 			audioBytes = bytes.length;
 		}
-		const { note, created } = insertNote(
-			d.db,
+		const { note, created } = data.insertNote(
 			{
 				deviceId: device.id,
 				idempotencyKey: idem,
@@ -528,20 +778,25 @@ export function createApp(d: AppDeps) {
 			deleteAudio(audioPath);
 			return json({ ...toView(note), duplicate: true }, 200);
 		}
+		countNote(d.db, data.id, today(d.env, now()));
 		log.info("note received", {
 			note: note.id,
 			device: device.id,
+			user: data.id,
 			audioBytes,
 			clientTranscript: Boolean(transcript),
 		});
-		d.events.publish(toView(note));
+		d.events.publish(data.id, toView(note));
 		d.pipeline.enqueue(note.id);
 		return json({ ...toView(note), duplicate: false }, 202, {
 			Location: `/v1/notes/${note.id}`,
 		});
 	}
 
-	function events(ctx: Ctx): Response {
+	/** The user's own note updates, until the device is revoked or the user disabled. */
+	function events(ctx: Ctx, session: Session): Response {
+		const userId = session.user.id;
+		const deviceId = session.device.id;
 		ctx.server?.timeout(ctx.req, 0);
 		const header = ctx.req.headers.get("authorization") ?? "";
 		const token = header.slice(7).trim();
@@ -563,9 +818,12 @@ export function createApp(d: AppDeps) {
 						controller.close();
 					} catch {}
 				};
-				const valid = () => authenticate(d.db, token, now()) !== null;
+				const valid = () => {
+					const s = authenticate(d.db, token, now());
+					return s?.device.id === deviceId && s.user.id === userId;
+				};
 				send("retry: 3000\n: connected\n\n");
-				const unsubscribe = d.events.subscribe((note) => {
+				const unsubscribe = d.events.subscribe(userId, (note) => {
 					if (!valid()) return close();
 					send(`event: note\ndata: ${JSON.stringify(note)}\n\n`);
 				});
@@ -620,19 +878,42 @@ export function createApp(d: AppDeps) {
 			return oauthCallback(ctx);
 
 		if (path.startsWith("/v1/")) {
-			const device = requireDevice(ctx);
-			if (device instanceof Response) return device;
+			const session = requireSession(ctx);
+			if (session instanceof Response) return session;
+			const { device, user } = session;
+			const data = new UserData(d.db, user);
 
 			if (path === "/v1/me" && method === "GET")
-				return json({ device, isAdmin: device.is_admin === 1 });
-			const agentRes = await agentRoutes(ctx, device);
+				return json({
+					device: {
+						id: device.id,
+						name: device.name,
+						created_at: device.created_at,
+						last_seen_at: device.last_seen_at,
+					},
+					user: {
+						id: user.id,
+						name: user.name,
+						isAdmin: isAdmin(session),
+						account: d.accounts.account(user.id).name,
+					},
+					isAdmin: isAdmin(session),
+					usage: {
+						...data.usage(today(d.env, now())),
+						limits: limitsFor(user, d.env),
+					},
+				});
+			const userRes = await userRoutes(ctx, session);
+			if (userRes) return userRes;
+			const agentRes = await agentRoutes(ctx, session);
 			if (agentRes) return agentRes;
-			const appRes = await appRoutes(ctx, device);
+			const appRes = await appRoutes(ctx, session);
 			if (appRes) return appRes;
-			if (path === "/v1/events" && method === "GET") return events(ctx);
+			if (path === "/v1/events" && method === "GET")
+				return events(ctx, session);
 
 			if (path === "/v1/notes" && method === "POST")
-				return createNote(ctx, device);
+				return createNote(ctx, session);
 			if (path === "/v1/notes" && method === "GET") {
 				const sinceRaw = url.searchParams.get("since");
 				const since = sinceRaw
@@ -647,7 +928,7 @@ export function createApp(d: AppDeps) {
 					200,
 				);
 				return json({
-					notes: listNotes(d.db, since, limit).map(toView),
+					notes: data.notes(since, limit).map(toView),
 					now: new Date(now()).toISOString(),
 				});
 			}
@@ -657,15 +938,19 @@ export function createApp(d: AppDeps) {
 			if (m) {
 				const id = m[1] as string;
 				const action = m[2];
-				if (!getNote(d.db, id))
-					return problem(404, "not_found", "No such note.");
-				if (!action && method === "GET")
-					return json(
-						toView(
-							getNote(d.db, id) as NonNullable<ReturnType<typeof getNote>>,
-						),
-					);
+				const own = data.note(id);
+				// Approving or rejecting: the note's owner, or an admin (who sees only that the
+				// decision went through, not the note). Everything else: the owner only.
+				const decide = action === "approve" || action === "reject";
+				const found =
+					own ?? (decide && isAdmin(session) ? getNote(d.db, id) : null);
+				if (!found) return problem(404, "not_found", "No such note.");
+				if (!action && method === "GET") return json(toView(found));
 				if (action && method === "POST") {
+					if (action === "retry") {
+						const quota = quotaProblem(session);
+						if (quota) return quota;
+					}
 					try {
 						const note =
 							action === "approve"
@@ -673,8 +958,15 @@ export function createApp(d: AppDeps) {
 								: action === "reject"
 									? d.pipeline.reject(id)
 									: d.pipeline.retry(id);
-						log.info(`note ${action}`, { note: id, device: device.id });
-						return json(toView(note), 202);
+						log.info(`note ${action}`, {
+							note: id,
+							device: device.id,
+							user: user.id,
+							owner: note.user_id,
+						});
+						return own
+							? json(toView(note), 202)
+							: json({ id: note.id, status: note.status }, 202);
 					} catch (err) {
 						if (err instanceof TransitionError) {
 							return problem(
@@ -690,24 +982,33 @@ export function createApp(d: AppDeps) {
 
 			if (path === "/v1/targets" && method === "GET") {
 				return json({
-					targets: d.targets.map((t) => targetView(t, effectiveMode(d.db, t))),
+					targets: d.targets.map((t) => ({
+						...targetView(t, data.mode(t)),
+						enabled: data.targetEnabled(t.id),
+					})),
 					modes: CONVERSATION_MODES,
 				});
 			}
 			const tm = path.match(
-				/^\/v1\/targets\/([a-z][a-z0-9_]{0,31})\/(mode|reset)$/,
+				/^\/v1\/targets\/([a-z][a-z0-9_]{0,31})\/(mode|reset|enabled)$/,
 			);
 			if (tm && method === "POST") {
 				const target = d.targets.find((t) => t.id === tm[1]);
 				if (!target) return problem(404, "not_found", "No such target.");
 				if (tm[2] === "reset") {
-					resetConversations(d.db, target.id);
+					data.resetConversations(target.id);
 					return json({ ok: true });
 				}
-				let body: { mode?: unknown } = {};
-				try {
-					body = (await req.json()) as typeof body;
-				} catch {}
+				const body = await readJson(req);
+				if (tm[2] === "enabled") {
+					if (typeof body.enabled !== "boolean")
+						return problem(400, "bad_request", "enabled: true or false");
+					data.setTargetEnabled(target.id, body.enabled);
+					return json({
+						...targetView(target, data.mode(target)),
+						enabled: body.enabled,
+					});
+				}
 				if (!(CONVERSATION_MODES as readonly unknown[]).includes(body.mode)) {
 					return problem(
 						400,
@@ -715,16 +1016,21 @@ export function createApp(d: AppDeps) {
 						`mode: one of ${CONVERSATION_MODES.join(", ")}`,
 					);
 				}
-				setModeOverride(d.db, target.id, body.mode as ConversationMode);
-				return json(targetView(target, body.mode as string));
+				data.setMode(target.id, body.mode as ConversationMode);
+				return json({
+					...targetView(target, body.mode as string),
+					enabled: data.targetEnabled(target.id),
+				});
 			}
 
 			if (path === "/v1/devices" && method === "GET") {
-				return json({ devices: listDevices(d.db), current: device.id });
+				return json({ devices: data.devices(), current: device.id });
 			}
 			const dm = path.match(/^\/v1\/devices\/([0-9a-f-]{36})$/);
 			if (dm && method === "DELETE") {
-				const revoked = revokeDevice(d.db, dm[1] as string, now());
+				// Only the user's own devices; an admin removes another user's devices by
+				// disabling or deleting that user.
+				const revoked = data.revokeDevice(dm[1] as string, now());
 				if (!revoked)
 					return problem(404, "not_found", "No such active device.");
 				log.info("device revoked", { device: revoked.id, by: device.id });

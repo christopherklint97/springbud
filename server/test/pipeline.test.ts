@@ -22,7 +22,13 @@ import {
 
 async function addNote(
 	h: Harness,
-	opts: { transcript?: string; audio?: boolean; key?: string } = {},
+	opts: {
+		transcript?: string;
+		audio?: boolean;
+		key?: string;
+		userId?: number;
+		target?: string;
+	} = {},
 ): Promise<string> {
 	const audioPath = opts.audio
 		? await saveAudio(
@@ -35,6 +41,7 @@ async function addNote(
 	const { note } = insertNote(
 		h.db,
 		{
+			userId: opts.userId ?? 1,
 			deviceId: "device-1",
 			idempotencyKey: opts.key ?? crypto.randomUUID(),
 			audioPath,
@@ -42,16 +49,16 @@ async function addNote(
 			audioBytes: audioPath ? 2000 : null,
 			clientTranscript: opts.transcript ?? null,
 			language: null,
-			requestedTarget: null,
+			requestedTarget: opts.target ?? null,
 		},
 		h.clock.now,
 	);
 	return note.id;
 }
 
-function statusesSeen(h: Harness, id: string): string[] {
+function statusesSeen(h: Harness, id: string, userId = 1): string[] {
 	const seen: string[] = [];
-	h.events.subscribe((n) => {
+	h.events.subscribe(userId, (n) => {
 		if (n.id === id) seen.push(n.status);
 	});
 	return seen;

@@ -1,12 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { createPairingCode, redeemPairingCode } from "../src/auth/tokens.ts";
 import { getNote, type NoteView } from "../src/notes/store.ts";
-import { fakeM4a, type Harness, harness, req } from "./helpers.ts";
+import {
+	fakeM4a,
+	type Harness,
+	harness,
+	pairDevice as pair,
+	req,
+} from "./helpers.ts";
 
 function pairDevice(h: Harness): string {
-	const { code } = createPairingCode(h.db, "test", 10);
-	return redeemPairingCode(h.db, code, undefined)?.token as string;
+	return pair(h).token;
 }
 
 function upload(

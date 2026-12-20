@@ -3,6 +3,8 @@ import { type NoteStatus, sourcesOf } from "./states.ts";
 
 export type NoteRow = {
 	id: string;
+	/** The user the note belongs to. */
+	user_id: number;
 	device_id: string;
 	idempotency_key: string;
 	status: NoteStatus;
@@ -101,6 +103,7 @@ export function toView(n: NoteRow): NoteView {
 }
 
 export type NewNote = {
+	userId: number;
 	deviceId: string;
 	idempotencyKey: string;
 	audioPath: string | null;
@@ -126,15 +129,21 @@ export function insertNote(
 	now = Date.now(),
 ): { note: NoteRow; created: boolean } {
 	return db.transaction(() => {
-		const existing = getByIdempotencyKey(db, n.deviceId, n.idempotencyKey);
+		const existing = getByIdempotencyKey(
+			db,
+			n.userId,
+			n.deviceId,
+			n.idempotencyKey,
+		);
 		if (existing) return { note: existing, created: false };
 		const id = newNoteId();
 		db.query(
-			`INSERT INTO notes (id, device_id, idempotency_key, status, created_at, updated_at,
+			`INSERT INTO notes (id, user_id, device_id, idempotency_key, status, created_at, updated_at,
 				audio_path, audio_mime, audio_bytes, client_transcript, language, requested_target)
-			VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
+			VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)`,
 		).run(
 			id,
+			n.userId,
 			n.deviceId,
 			n.idempotencyKey,
 			now,
@@ -152,29 +161,48 @@ export function insertNote(
 
 export function getByIdempotencyKey(
 	db: Database,
+	userId: number,
 	deviceId: string,
 	key: string,
 ): NoteRow | null {
 	return db
-		.query("SELECT * FROM notes WHERE device_id = ? AND idempotency_key = ?")
-		.get(deviceId, key) as NoteRow | null;
+		.query(
+			"SELECT * FROM notes WHERE user_id = ? AND device_id = ? AND idempotency_key = ?",
+		)
+		.get(userId, deviceId, key) as NoteRow | null;
 }
 
+/**
+ * Any user's note by id: for the pipeline, which works on notes it was handed. Everything that
+ * answers a device goes through UserData (users/data.ts), which scopes by user.
+ */
 export function getNote(db: Database, id: string): NoteRow | null {
 	return db.query("SELECT * FROM notes WHERE id = ?").get(id) as NoteRow | null;
 }
 
-/** Notes changed after `since` (ms), newest first. */
+/** One user's note by id, or null (also when it belongs to someone else). */
+export function getUserNote(
+	db: Database,
+	userId: number,
+	id: string,
+): NoteRow | null {
+	return db
+		.query("SELECT * FROM notes WHERE id = ? AND user_id = ?")
+		.get(id, userId) as NoteRow | null;
+}
+
+/** One user's notes changed after `since` (ms), newest first. */
 export function listNotes(
 	db: Database,
+	userId: number,
 	since: number,
 	limit: number,
 ): NoteRow[] {
 	return db
 		.query(
-			"SELECT * FROM notes WHERE updated_at > ? ORDER BY created_at DESC LIMIT ?",
+			"SELECT * FROM notes WHERE user_id = ? AND updated_at > ? ORDER BY created_at DESC LIMIT ?",
 		)
-		.all(since, limit) as NoteRow[];
+		.all(userId, since, limit) as NoteRow[];
 }
 
 type Patch = Partial<

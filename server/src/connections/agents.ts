@@ -1,5 +1,6 @@
-// "Connect Claude" / "Connect ChatGPT": drives the official CLIs' own sign-in flows as the agent
-// user and relays them to the admin's browser.
+// "Connect Claude" / "Connect ChatGPT": drives the official CLIs' own sign-in flows as the user's
+// own agent account (sb-u<id>) and relays them to that user's browser. Each user signs in to
+// their own accounts; nobody can see or drive another user's sign-in.
 //
 // What the server sees and keeps:
 // - It reads the CLI's terminal output only to find the sign-in link (and, for Codex, the device
@@ -8,10 +9,14 @@
 // - The one-time code the user pastes back is written straight to the CLI's stdin. It is not
 //   logged, stored or kept in memory afterwards.
 // - It never reads, copies or stores the CLIs' credential files or tokens: they are written by
-//   the CLI, as the agent user, into a home the server's user cannot read. Status comes from the
-//   CLIs' own status commands.
+//   the CLI, as the user's account, into a home the server's user cannot read. Status comes from
+//   the CLIs' own status commands.
 import { log } from "../log.ts";
-import { childEnv, commandFor } from "../targets/runner.ts";
+import {
+	type AgentAccount,
+	commandFor,
+	type Launch,
+} from "../targets/runner.ts";
 
 export const AGENT_PROVIDERS = ["claude", "codex"] as const;
 export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
@@ -48,7 +53,7 @@ export type AgentStatus = {
 	error: string | null;
 };
 
-type Proc = {
+export type Proc = {
 	stdin: { write(data: string): unknown; end(): unknown };
 	stdout: ReadableStream<Uint8Array>;
 	stderr: ReadableStream<Uint8Array>;
@@ -57,14 +62,13 @@ type Proc = {
 };
 
 export type AgentConnectionsOptions = {
-	bins: { claude: string; codex: string };
-	agentHome: string;
-	timeZone: string;
-	/** Run the CLIs as this user (the image's "agent" user). */
-	runAs?: string;
+	/** How the CLIs are started (the launcher, as each user's own account). */
+	launch: Launch;
 	/** How long a login may stay open. The Codex device code expires after 15 minutes. */
 	loginTimeoutMs?: number;
 	now?: () => number;
+	/** Starts a process (tests record the command lines). */
+	spawn?: (argv: string[], env: Record<string, string>, stdin: string) => Proc;
 };
 
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
@@ -131,6 +135,7 @@ export function validLoginCode(code: unknown): code is string {
 }
 
 type Login = {
+	userId: number;
 	view: LoginView;
 	proc: Proc;
 	buffer: string;
@@ -138,7 +143,11 @@ type Login = {
 	finished: Promise<void>;
 };
 
-function spawnProc(argv: string[], env: Record<string, string>): Proc {
+export function spawnProc(
+	argv: string[],
+	env: Record<string, string>,
+	stdin: string,
+): Proc {
 	const p = Bun.spawn(argv, {
 		cwd: "/",
 		env,
@@ -146,6 +155,8 @@ function spawnProc(argv: string[], env: Record<string, string>): Proc {
 		stdout: "pipe",
 		stderr: "pipe",
 	});
+	// The launcher's first line (no apps token for these commands).
+	p.stdin.write(stdin);
 	return {
 		stdin: {
 			write: (d: string) => p.stdin.write(d),
@@ -173,37 +184,51 @@ async function readAll(
 	return out.slice(0, max);
 }
 
+/** Logins are per user and provider. */
+function key(userId: number, provider: AgentProvider): string {
+	return `${userId}:${provider}`;
+}
+
 export class AgentConnections {
-	private readonly logins = new Map<AgentProvider, Login>();
+	private readonly logins = new Map<string, Login>();
 	private readonly now: () => number;
+	private readonly spawn: NonNullable<AgentConnectionsOptions["spawn"]>;
 
 	constructor(private readonly o: AgentConnectionsOptions) {
 		this.now = o.now ?? Date.now;
+		this.spawn = o.spawn ?? spawnProc;
 	}
 
-	private argv(
+	private command(
+		account: AgentAccount,
 		provider: AgentProvider,
 		args: string[],
 		timeoutMs: number,
-	): { argv: string[]; env: Record<string, string> } {
+	) {
 		return commandFor({
-			bin: this.o.bins[provider],
+			cli: provider,
 			args,
-			cwd: "/",
-			env: childEnv(this.o.agentHome, this.o.timeZone),
+			workdir: null,
 			stdin: "",
 			timeoutMs,
-			runAs: this.o.runAs,
+			account,
+			launch: this.o.launch,
 		});
 	}
 
 	/** Runs a short CLI command (status, logout) and returns its output, never logged. */
 	private async run(
+		account: AgentAccount,
 		provider: AgentProvider,
 		args: string[],
 	): Promise<{ code: number; out: string }> {
-		const { argv, env } = this.argv(provider, args, STATUS_TIMEOUT_MS);
-		const proc = spawnProc(argv, env);
+		const { argv, env, stdin } = this.command(
+			account,
+			provider,
+			args,
+			STATUS_TIMEOUT_MS,
+		);
+		const proc = this.spawn(argv, env, stdin);
 		proc.stdin.end();
 		const timer = setTimeout(() => proc.kill("SIGKILL"), STATUS_TIMEOUT_MS);
 		const [stdout, stderr] = await Promise.all([
@@ -215,11 +240,19 @@ export class AgentConnections {
 		return { code, out: `${stdout}\n${stderr}` };
 	}
 
-	async status(provider: AgentProvider): Promise<AgentStatus> {
+	/** The user's own sign-in status, from the CLI's own status command. */
+	async status(
+		account: AgentAccount,
+		provider: AgentProvider,
+	): Promise<AgentStatus> {
 		const base = { provider, method: null, plan: null, error: null };
 		try {
 			if (provider === "claude") {
-				const { out } = await this.run("claude", ["auth", "status", "--json"]);
+				const { out } = await this.run(account, "claude", [
+					"auth",
+					"status",
+					"--json",
+				]);
 				const json = out.slice(out.indexOf("{"), out.lastIndexOf("}") + 1);
 				const s = JSON.parse(json) as {
 					loggedIn?: unknown;
@@ -240,7 +273,10 @@ export class AgentConnections {
 							: null,
 				};
 			}
-			const { code, out } = await this.run("codex", ["login", "status"]);
+			const { code, out } = await this.run(account, "codex", [
+				"login",
+				"status",
+			]);
 			const text = plainText(out);
 			const connected =
 				code === 0 && /logged in/i.test(text) && !/not logged in/i.test(text);
@@ -265,25 +301,35 @@ export class AgentConnections {
 		}
 	}
 
-	current(provider: AgentProvider): LoginView | null {
-		return this.logins.get(provider)?.view ?? null;
+	current(userId: number, provider: AgentProvider): LoginView | null {
+		return this.logins.get(key(userId, provider))?.view ?? null;
 	}
 
-	/** Starts the CLI's own sign-in. A login already running for the provider is cancelled. */
+	/**
+	 * Starts the CLI's own sign-in as the user's account. A login of the same user already running
+	 * for the provider is cancelled.
+	 */
 	start(
+		account: AgentAccount,
 		provider: AgentProvider,
 		method: "subscription" | "console" = "subscription",
 	): LoginView {
-		this.cancel(provider);
+		const userId = account.userId;
+		this.cancel(userId, provider);
 		const timeoutMs = this.o.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
 		const args =
 			provider === "claude"
 				? ["auth", "login", method === "console" ? "--console" : "--claudeai"]
 				: ["login", "--device-auth"];
-		const { argv, env } = this.argv(provider, args, timeoutMs);
+		const { argv, env, stdin } = this.command(
+			account,
+			provider,
+			args,
+			timeoutMs,
+		);
 		let proc: Proc;
 		try {
-			proc = spawnProc(argv, env);
+			proc = this.spawn(argv, env, stdin);
 		} catch {
 			throw new Error("Could not start the CLI on the server.");
 		}
@@ -300,6 +346,7 @@ export class AgentConnections {
 			expiresAt: new Date(started + timeoutMs).toISOString(),
 		};
 		const login: Login = {
+			userId,
 			view,
 			proc,
 			buffer: "",
@@ -313,8 +360,12 @@ export class AgentConnections {
 			finished: Promise.resolve(),
 		};
 		login.timer.unref?.();
-		this.logins.set(provider, login);
-		log.info("agent sign-in started", { provider, method: view.method });
+		this.logins.set(key(userId, provider), login);
+		log.info("agent sign-in started", {
+			provider,
+			method: view.method,
+			user: userId,
+		});
 
 		const watch = async (stream: ReadableStream<Uint8Array>) => {
 			const reader = stream.getReader();
@@ -340,7 +391,7 @@ export class AgentConnections {
 			view.needsCode = false;
 			if (isOver(view.state)) return;
 			if (code === 0) {
-				const st = await this.status(provider);
+				const st = await this.status(account, provider);
 				if (st.connected) view.state = "done";
 				else {
 					view.state = "failed";
@@ -350,7 +401,11 @@ export class AgentConnections {
 				view.error = `The sign-in did not complete (exit ${code}). Start again.`;
 				view.state = "failed";
 			}
-			log.info("agent sign-in ended", { provider, state: view.state });
+			log.info("agent sign-in ended", {
+				provider,
+				state: view.state,
+				user: userId,
+			});
 		})();
 		return view;
 	}
@@ -377,8 +432,12 @@ export class AgentConnections {
 	 * Writes the code the user pasted to the CLI's stdin. The code is not logged or kept: once
 	 * written, this function's reference is the last one.
 	 */
-	submitCode(provider: AgentProvider, code: unknown): LoginView {
-		const login = this.logins.get(provider);
+	submitCode(
+		userId: number,
+		provider: AgentProvider,
+		code: unknown,
+	): LoginView {
+		const login = this.logins.get(key(userId, provider));
 		if (login?.view.state !== "open_link" || !login.view.needsCode) {
 			throw new Error("No sign-in is waiting for a code.");
 		}
@@ -391,8 +450,8 @@ export class AgentConnections {
 		return login.view;
 	}
 
-	cancel(provider: AgentProvider): LoginView | null {
-		const login = this.logins.get(provider);
+	cancel(userId: number, provider: AgentProvider): LoginView | null {
+		const login = this.logins.get(key(userId, provider));
 		if (!login) return null;
 		if (!isOver(login.view.state)) {
 			login.view.state = "cancelled";
@@ -406,23 +465,36 @@ export class AgentConnections {
 	}
 
 	/** Signs the CLI out with its own logout command. */
-	async logout(provider: AgentProvider): Promise<AgentStatus> {
-		this.cancel(provider);
+	async logout(
+		account: AgentAccount,
+		provider: AgentProvider,
+	): Promise<AgentStatus> {
+		this.cancel(account.userId, provider);
 		await this.run(
+			account,
 			provider,
 			provider === "claude" ? ["auth", "logout"] : ["logout"],
 		);
-		log.info("agent signed out", { provider });
-		return this.status(provider);
+		log.info("agent signed out", { provider, user: account.userId });
+		return this.status(account, provider);
 	}
 
-	/** Resolves when the provider's current login has ended (tests). */
-	async settled(provider: AgentProvider): Promise<void> {
-		await this.logins.get(provider)?.finished;
+	/** Resolves when the user's current login for the provider has ended (tests). */
+	async settled(userId: number, provider: AgentProvider): Promise<void> {
+		await this.logins.get(key(userId, provider))?.finished;
+	}
+
+	/** Cancels a user's sign-ins and forgets them (the user is disabled or deleted). */
+	stopUser(userId: number): void {
+		for (const p of AGENT_PROVIDERS) {
+			this.cancel(userId, p);
+			this.logins.delete(key(userId, p));
+		}
 	}
 
 	stopAll(): void {
-		for (const p of AGENT_PROVIDERS) this.cancel(p);
+		for (const login of this.logins.values())
+			this.cancel(login.userId, login.view.provider);
 	}
 }
 

@@ -123,12 +123,28 @@ const envSchema = z.object({
 	PUBLIC_URL: z.string().default(""),
 	DATA_DIR: z.string().default("./data"),
 	TARGETS_FILE: z.string().default("/config/targets.yaml"),
+	/** Parent of the users' agent homes (<AGENT_HOME>/u<id>). */
 	AGENT_HOME: z.string().default("/agent-home"),
-	// The image runs the agent CLIs as this separate user; empty runs them as the server's user.
-	AGENT_USER: z
-		.string()
-		.regex(/^([a-z_][a-z0-9_-]{0,31})?$/)
-		.default(""),
+	/** Parent of the users' workspaces: a target's /workspace/x runs in /workspace/u<id>/x. */
+	WORKSPACE_DIR: z.string().default("/workspace"),
+	/**
+	 * accounts: each user's agent CLIs run as their own Unix account (sb-u<id>) through sudo and
+	 * the root-owned launcher (the image). none: as the server's own user, with a per-user HOME
+	 * (development only: no isolation between users).
+	 */
+	AGENT_ISOLATION: z.enum(["accounts", "none"]).default("none"),
+	/** The launcher that starts a CLI for one user (docker/springbud-agent). */
+	AGENT_LAUNCHER: z.string().default("/usr/local/libexec/springbud-agent"),
+	/** The root-only account helper, run through sudo (docker/springbud-account). */
+	AGENT_ACCOUNT_HELPER: z.string().default("/usr/local/sbin/springbud-account"),
+	/** Where the unmodified CLI binaries are (only read in AGENT_ISOLATION=none). */
+	AGENT_CLI_DIR: z.string().default("/opt/agent-cli"),
+	/** Agent CLI runs at the same time across all users (each user: one at a time). */
+	MAX_CONCURRENT_RUNS: z.coerce.number().int().min(1).max(8).default(2),
+	/** Per-user daily caps; admins can override them per user. 0 = no cap. */
+	DAILY_NOTE_LIMIT: z.coerce.number().int().min(0).default(100),
+	/** Estimated OpenRouter spend (transcription, routing, summaries) per user and day, in USD. */
+	DAILY_SPEND_LIMIT_USD: z.coerce.number().min(0).default(1),
 	TIMEZONE: z.string().default("Europe/Stockholm"),
 
 	OPENROUTER_API_KEY: z.string().default(""),
