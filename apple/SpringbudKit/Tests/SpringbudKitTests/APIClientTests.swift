@@ -33,6 +33,18 @@ import Testing
         #expect(me.admin == admin)
     }
 
+    @Test func pairsACompanionWithTheCallersToken() async throws {
+        let mock = MockTransport { _, _ in
+            (201, Data(#"{"token":"watch","device":{"id":"d2","name":"Apple Watch"},"user":{"id":1,"name":"Alex"},"isAdmin":false}"#.utf8), [:])
+        }
+        let res = try await APIClient(baseURL: base, token: "phone", transport: mock).pairCompanion(name: "Apple Watch")
+        #expect(res.token == "watch")
+        #expect(res.device.id == "d2")
+        let req = try #require(mock.requests.first)
+        #expect(req.url?.path() == "/v1/devices/companion")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer phone")
+    }
+
     @Test func sendsBearerTokenAndSinceInMilliseconds() async throws {
         let mock = MockTransport { _, _ in
             (200, Data(#"{"notes":[],"now":"2026-12-20T12:00:00.000Z"}"#.utf8), [:])

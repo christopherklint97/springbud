@@ -109,6 +109,12 @@ public struct APIClient: Sendable {
         return try await decode(PairResponse.self, from: req)
     }
 
+    /// Mints a token for a companion device of this device's user (the Apple Watch, paired
+    /// through its iPhone). Servers without the endpoint answer 404.
+    public func pairCompanion(name: String) async throws -> PairResponse {
+        try await decode(PairResponse.self, from: request("POST", "v1/devices/companion", json: ["name": name]))
+    }
+
     public func me() async throws -> MeResponse {
         try await decode(MeResponse.self, from: request("GET", "v1/me"))
     }
