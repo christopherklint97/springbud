@@ -1,11 +1,13 @@
 import type { Env } from "../config.ts";
 import { log } from "../log.ts";
 import type { NoteView } from "../notes/store.ts";
+import type { User } from "../users/store.ts";
 
 /** A push channel for finished notes. ntfy works today; APNs comes with the native apps. */
 export interface PushProvider {
 	readonly name: string;
-	send(note: NoteView): Promise<void>;
+	/** Pushes to the note owner's own channel; does nothing when they have none. */
+	send(note: NoteView, user: User): Promise<void>;
 }
 
 function title(note: NoteView): string {
@@ -30,6 +32,14 @@ function message(note: NoteView): string {
 	return (note.summary ?? note.result ?? "").slice(0, 300) || "Done";
 }
 
+function sameOrigin(a: string, b: string): boolean {
+	try {
+		return new URL(a).origin === new URL(b).origin;
+	} catch {
+		return false;
+	}
+}
+
 export class NtfyProvider implements PushProvider {
 	readonly name = "ntfy";
 	constructor(
@@ -37,7 +47,14 @@ export class NtfyProvider implements PushProvider {
 		private readonly doFetch: typeof fetch = fetch,
 	) {}
 
-	async send(note: NoteView): Promise<void> {
+	/** The user's own ntfy topic; NTFY_URL belongs to user 1 (the installation's first user). */
+	urlFor(user: User): string {
+		return user.ntfy_url ?? (user.id === 1 ? this.env.NTFY_URL : "");
+	}
+
+	async send(note: NoteView, user: User): Promise<void> {
+		const url = this.urlFor(user);
+		if (!url) return;
 		const headers: Record<string, string> = {
 			Title: title(note),
 			Tags:
@@ -49,12 +66,13 @@ export class NtfyProvider implements PushProvider {
 			Click: `${this.env.PUBLIC_URL}/#note=${note.id}`,
 			Priority: note.status === "needs_approval" ? "high" : "default",
 		};
-		if (this.env.NTFY_TOKEN)
+		// NTFY_TOKEN is for the NTFY_URL server: never sent anywhere else.
+		if (this.env.NTFY_TOKEN && sameOrigin(url, this.env.NTFY_URL))
 			headers.Authorization = `Bearer ${this.env.NTFY_TOKEN}`;
 		const body = this.env.NTFY_INCLUDE_RESULT
 			? message(note)
 			: "Open Springbud to see the result.";
-		const res = await this.doFetch(this.env.NTFY_URL, {
+		const res = await this.doFetch(url, {
 			method: "POST",
 			headers,
 			body,
@@ -70,7 +88,7 @@ export class NtfyProvider implements PushProvider {
  */
 export class ApnsProvider implements PushProvider {
 	readonly name = "apns";
-	async send(_note: NoteView): Promise<void> {
+	async send(_note: NoteView, _user: User): Promise<void> {
 		throw new Error("APNs is not implemented yet");
 	}
 }
@@ -80,16 +98,16 @@ export class Notifier {
 
 	static fromEnv(env: Env): Notifier {
 		const providers: PushProvider[] = [];
-		if (env.NTFY_URL) providers.push(new NtfyProvider(env));
+		providers.push(new NtfyProvider(env));
 		return new Notifier(providers);
 	}
 
 	/** Pushes final and approval states. Failures are logged, never thrown. */
-	async notify(note: NoteView): Promise<void> {
+	async notify(note: NoteView, user: User): Promise<void> {
 		if (!["done", "needs_approval", "failed"].includes(note.status)) return;
 		await Promise.all(
 			this.providers.map((p) =>
-				p.send(note).catch((err) =>
+				p.send(note, user).catch((err) =>
 					log.warn("push failed", {
 						provider: p.name,
 						note: note.id,

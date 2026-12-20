@@ -48,6 +48,8 @@ export function webhookBody(
 		instruction: input.instruction,
 		transcript: input.transcript,
 		language: input.language,
+		// Who sent it, so a shared webhook can tell household members apart.
+		user: { id: input.user.id, name: input.user.name },
 		conversation: { mode: input.mode, key: input.conversation.key },
 	});
 }

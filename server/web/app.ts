@@ -6,6 +6,7 @@ import {
 	recorderSupported,
 	VoiceRecorder,
 } from "./recorder.ts";
+import { loadUsers, renderUsers } from "./users.ts";
 
 type Note = {
 	id: string;
@@ -24,7 +25,14 @@ type Note = {
 		| { app: string; tool: string; args: Record<string, unknown> }[]
 		| null;
 };
-type Target = { id: string; kind: string; description: string; mode: string };
+type Target = {
+	id: string;
+	kind: string;
+	description: string;
+	mode: string;
+	enabled: boolean;
+};
+type Me = { id: number; name: string; isAdmin: boolean };
 
 const TOKEN_KEY = "springbud.token";
 const LANG_KEY = "springbud.lang";
@@ -41,7 +49,9 @@ const state = {
 	lastSync: 0,
 	connected: false,
 	isAdmin: false,
+	me: null as Me | null,
 	openConnections: false,
+	openUsers: false,
 };
 let t: Strings = STRINGS[state.lang];
 const recorder = new VoiceRecorder();
@@ -422,12 +432,37 @@ function renderSettings(): void {
 				h("option", { value: m, selected: m === target.mode }, modeLabel(m)),
 			);
 		}
+		const enabled = h("input", {
+			id: `enabled-${target.id}`,
+			type: "checkbox",
+			checked: target.enabled,
+			onchange: async (e) => {
+				const on = (e.target as HTMLInputElement).checked;
+				try {
+					await api(`/v1/targets/${target.id}/enabled`, {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						body: JSON.stringify({ enabled: on }),
+					});
+					target.enabled = on;
+					renderSettings();
+				} catch (err) {
+					flash((err as Error).message);
+				}
+			},
+		});
 		box.append(
 			h(
 				"div",
 				{ class: "target" },
 				h("strong", {}, target.id),
 				h("p", { class: "muted" }, target.description),
+				h(
+					"label",
+					{ for: `enabled-${target.id}` },
+					enabled,
+					` ${t.targetEnabled}`,
+				),
 				h("label", { for: `mode-${target.id}` }, t.conversation),
 				select,
 				h(
@@ -447,7 +482,7 @@ function renderSettings(): void {
 	const targetSelect = $("#target-select") as HTMLSelectElement;
 	targetSelect.replaceChildren(h("option", { value: "" }, t.auto));
 	const chosen = localStorage.getItem(TARGET_KEY) ?? "";
-	for (const target of state.targets) {
+	for (const target of state.targets.filter((x) => x.enabled)) {
 		targetSelect.append(
 			h(
 				"option",
@@ -549,6 +584,12 @@ function mainView(): HTMLElement {
 	return h(
 		"div",
 		{},
+		state.me &&
+			h(
+				"p",
+				{ id: "whoami", class: "muted" },
+				`${t.signedInAs} ${state.me.name}${state.me.isAdmin ? ` (${t.adminBadge})` : ""}`,
+			),
 		h(
 			"p",
 			{ id: "offline", class: "muted", hidden: state.connected },
@@ -596,24 +637,39 @@ function mainView(): HTMLElement {
 			h("h2", {}, t.history),
 			h("ul", { id: "history-list", class: "history" }),
 		),
+		// Everyone's own connections: their own accounts and apps.
+		h(
+			"details",
+			{
+				class: "settings",
+				id: "connections",
+				open: state.openConnections,
+				ontoggle: (e) => {
+					state.openConnections = (e.target as HTMLDetailsElement).open;
+					if (state.openConnections) {
+						void loadAgents(ui);
+						void loadApps(ui);
+					}
+				},
+			},
+			h("summary", {}, t.connections),
+			h("div", { id: "agents" }),
+			h("div", { id: "apps" }),
+		),
 		state.isAdmin &&
 			h(
 				"details",
 				{
 					class: "settings",
-					id: "connections",
-					open: state.openConnections,
+					id: "household",
+					open: state.openUsers,
 					ontoggle: (e) => {
-						state.openConnections = (e.target as HTMLDetailsElement).open;
-						if (state.openConnections) {
-							void loadAgents(ui);
-							void loadApps(ui);
-						}
+						state.openUsers = (e.target as HTMLDetailsElement).open;
+						if (state.openUsers) void loadUsers(ui, state.me?.id ?? 0);
 					},
 				},
-				h("summary", {}, t.connections),
-				h("div", { id: "agents" }),
-				h("div", { id: "apps" }),
+				h("summary", {}, t.users),
+				h("div", { id: "users" }),
 			),
 		h(
 			"details",
@@ -657,10 +713,9 @@ function render(): void {
 	renderSettings();
 	renderHistory();
 	renderCurrent();
-	if (state.isAdmin) {
-		renderAgents(ui);
-		renderApps(ui);
-	}
+	renderAgents(ui);
+	renderApps(ui);
+	if (state.isAdmin) renderUsers(ui);
 }
 
 async function boot(): Promise<void> {
@@ -682,13 +737,12 @@ async function start(): Promise<void> {
 	render();
 	if (!state.token) return;
 	try {
-		const me = await api<{ isAdmin?: boolean }>("/v1/me");
-		if (Boolean(me.isAdmin) !== state.isAdmin) {
-			state.isAdmin = Boolean(me.isAdmin);
-			render();
-		}
+		const me = await api<{ user?: Me; isAdmin?: boolean }>("/v1/me");
+		state.me = me.user ?? null;
+		state.isAdmin = Boolean(me.user?.isAdmin ?? me.isAdmin);
+		render();
 		// Back from an app's sign-in page: show the result and the connections screen.
-		if (state.isAdmin && oauthResult(ui)) {
+		if (oauthResult(ui)) {
 			state.openConnections = true;
 			render();
 			void loadAgents(ui);

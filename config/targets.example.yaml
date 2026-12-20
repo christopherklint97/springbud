@@ -8,6 +8,11 @@
 #                recent = continue if the last note to this target was under 15 minutes ago
 #   approval     risky (default) | always | never: when a hand-off waits for your approval
 #   timeoutSeconds
+#
+# The targets are the same for every household member; each person turns them on or off and sets
+# their own conversation mode in the web recorder. An agent's workdir is per user: workdir
+# /workspace/claude means /workspace/u<id>/claude for user <id>, and the CLI runs with that user's
+# own sign-in.
 
 targets:
   # Claude Code CLI target: runs `claude -p` with your own sign-in (see README, "Sign in the CLIs").
@@ -22,7 +27,8 @@ targets:
     allowedTools:
       - mcp__grocery__add_item
       - mcp__grocery__list_items
-    # Optional: only these MCP servers (otherwise the CLI's own `claude mcp add` config is used).
+    # Optional: only these MCP servers (otherwise each user's own `claude mcp add` config is used).
+    # The file is shared by every user of this target: put no personal credentials in it.
     # mcpConfig: /config/mcp.json
     # Off by default; each one widens what a voice note can make the agent do.
     allowBash: false

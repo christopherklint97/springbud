@@ -14,15 +14,36 @@ import { Pipeline, sweepAudio } from "./notes/pipeline.ts";
 import { Notifier } from "./notify/index.ts";
 import { OpenRouterClient } from "./router/openrouter.ts";
 import { createRunner } from "./targets/index.ts";
+import { launchFromEnv } from "./targets/runner.ts";
+import { UnixAccounts } from "./users/accounts.ts";
+import { listUsers } from "./users/store.ts";
 
 const env = loadEnv();
 const targets = loadTargets(env.TARGETS_FILE);
 const db = openDb(env.dbPath);
 ensureAudioDir(env.audioDir);
 
+// Each user's agent account (Unix account, home, workspace), from the uids in the database.
+const launch = launchFromEnv(env);
+const accounts = new UnixAccounts({ launch, helper: env.AGENT_ACCOUNT_HELPER });
+if (!accounts.isolated)
+	log.warn(
+		"AGENT_ISOLATION=none: agent CLIs run as the server's user, without per-user isolation (development only)",
+	);
+try {
+	await accounts.sync(listUsers(db));
+} catch (err) {
+	// Without the accounts no CLI can run; notes, history and apps still work.
+	log.error("could not set up the agent accounts", {
+		error: (err as Error).message,
+	});
+}
+
 const events = new NoteEvents();
 const client = new OpenRouterClient(env);
-const runners = new Map(targets.map((t) => [t.id, createRunner(t, env)]));
+const runners = new Map(
+	targets.map((t) => [t.id, createRunner(t, env, process.env, launch)]),
+);
 const proxyHost = "127.0.0.1";
 const apps = new AppGateway({
 	db,
@@ -33,30 +54,25 @@ const apps = new AppGateway({
 	source: process.env,
 	allowHttp: env.APPS_ALLOW_HTTP,
 });
+apps.resealLegacy();
 const pipeline = new Pipeline({
 	db,
 	env,
 	targets,
 	client,
-	runnerFor: (t) => runners.get(t.id) ?? createRunner(t, env),
+	runnerFor: (t) =>
+		runners.get(t.id) ?? createRunner(t, env, process.env, launch),
 	events,
 	notifier: Notifier.fromEnv(env),
 	apps,
+	account: (id) => accounts.account(id),
 });
 
 const version =
 	process.env.SPRINGBUD_VERSION ||
 	(pkg as { version?: string }).version ||
 	"dev";
-const agents = new AgentConnections({
-	bins: {
-		claude: Bun.which("claude") ?? "claude",
-		codex: Bun.which("codex") ?? "codex",
-	},
-	agentHome: env.AGENT_HOME,
-	timeZone: env.TIMEZONE,
-	runAs: env.AGENT_USER || undefined,
-});
+const agents = new AgentConnections({ launch });
 const app = createApp({
 	db,
 	env,
@@ -65,6 +81,7 @@ const app = createApp({
 	events,
 	webDir: join(import.meta.dir, "..", "dist", "web"),
 	version,
+	accounts,
 	agents,
 	apps,
 });
@@ -121,6 +138,7 @@ log.info("springbud started", {
 	openrouter: Boolean(env.OPENROUTER_API_KEY),
 	ntfy: Boolean(env.NTFY_URL),
 	apps: apps.enabled,
+	isolation: env.AGENT_ISOLATION,
 });
 if (!env.OPENROUTER_API_KEY)
 	log.warn(

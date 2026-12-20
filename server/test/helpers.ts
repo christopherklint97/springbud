@@ -4,6 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppGateway } from "../src/apps/gateway.ts";
 import {
+	createPairingCode,
+	type Device,
+	redeemPairingCode,
+} from "../src/auth/tokens.ts";
+import {
 	type Env,
 	loadEnv,
 	type TargetConfig,
@@ -22,11 +27,14 @@ import type {
 	ModelClient,
 	ToolCall,
 } from "../src/router/openrouter.ts";
-import type {
-	HandoffInput,
-	HandoffOutput,
-	TargetRunner,
+import {
+	type HandoffInput,
+	type HandoffOutput,
+	launchFromEnv,
+	type TargetRunner,
 } from "../src/targets/runner.ts";
+import { UnixAccounts } from "../src/users/accounts.ts";
+import { createUser, getUser, type User } from "../src/users/store.ts";
 
 setLogLevel("error", true);
 
@@ -41,6 +49,7 @@ export function testEnv(overrides: Record<string, string> = {}): Env {
 		PUBLIC_URL: "https://springbud.example",
 		OPENROUTER_API_KEY: "test-openrouter-key",
 		AGENT_HOME: join(dir, "agent-home"),
+		WORKSPACE_DIR: join(dir, "workspace"),
 		...overrides,
 	});
 }
@@ -127,6 +136,7 @@ export type Harness = {
 	events: NoteEvents;
 	app: ReturnType<typeof createApp>;
 	clock: { now: number };
+	accounts: UnixAccounts;
 	agents?: AgentConnections;
 	apps?: AppGateway;
 };
@@ -147,6 +157,10 @@ export function harness(
 	const clock = { now: Date.parse("2026-12-20T12:00:00Z") };
 	const targets = opts.targets ?? [WEBHOOK];
 	const apps = opts.apps?.({ db, clock });
+	const accounts = new UnixAccounts({
+		launch: launchFromEnv(env),
+		helper: "/nonexistent/springbud-account",
+	});
 	const pipeline = new Pipeline({
 		db,
 		env,
@@ -156,6 +170,7 @@ export function harness(
 		events,
 		notifier: new Notifier([]),
 		apps,
+		account: (id) => accounts.account(id),
 		now: () => clock.now,
 	});
 	const app = createApp({
@@ -166,6 +181,7 @@ export function harness(
 		events,
 		webDir: join(env.DATA_DIR, "no-web"),
 		version: "test",
+		accounts,
 		agents: opts.agents,
 		apps,
 		now: () => clock.now,
@@ -179,9 +195,28 @@ export function harness(
 		events,
 		app,
 		clock,
+		accounts,
 		agents: opts.agents,
 		apps,
 	};
+}
+
+/** User 1 (the migration's first user, an admin) or a new user with this name. */
+export function user(h: { db: Database }, name?: string, admin = false): User {
+	if (!name) return getUser(h.db, 1) as User;
+	return createUser(h.db, name, { admin });
+}
+
+/** Pairs a device for a user (default: user 1) and returns its token. */
+export function pairDevice(
+	h: { db: Database },
+	opts: { user?: User; name?: string } = {},
+): { token: string; device: Device; user: User } {
+	const u = opts.user ?? user(h);
+	const { code } = createPairingCode(h.db, u.id, opts.name ?? "test", 10);
+	const res = redeemPairingCode(h.db, code, undefined);
+	if (!res) throw new Error("pairing failed");
+	return res;
 }
 
 /** A minimal MP4/M4A header: enough for the server's format check. */

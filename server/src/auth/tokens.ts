@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { getUser, type User } from "../users/store.ts";
 
 // Crockford base32 without I, L, O, U: easy to read aloud and type on a phone.
 const CODE_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -35,35 +36,40 @@ export function normalizePairingCode(input: string): string {
 
 export type Device = {
 	id: string;
+	/** The user this device belongs to (exactly one). */
+	user_id: number;
 	name: string;
 	created_at: number;
 	last_seen_at: number | null;
 	revoked_at: number | null;
-	/** 1 for admin devices: they may connect accounts and apps. */
-	is_admin: number;
 };
 
-const DEVICE_COLS = "id, name, created_at, last_seen_at, revoked_at, is_admin";
+/** An authenticated request: the device and its (active) user. */
+export type Session = { device: Device; user: User };
 
-/** Creates a single-use pairing code valid for `ttlMinutes`. Returns the plain code. */
+const DEVICE_COLS = "id, user_id, name, created_at, last_seen_at, revoked_at";
+
+/** Creates a single-use pairing code for a user, valid for `ttlMinutes`. Returns the plain code. */
 export function createPairingCode(
 	db: Database,
+	userId: number,
 	name: string,
 	ttlMinutes: number,
 	now = Date.now(),
-	/** The device that redeems this code becomes an admin. */
-	admin = false,
 ): { code: string; expiresAt: number } {
+	const user = getUser(db, userId);
+	if (!user || user.disabled_at !== null)
+		throw new Error("No such active user.");
 	const code = newPairingCode();
 	const expiresAt = now + ttlMinutes * 60_000;
 	db.query(
-		"INSERT INTO pairing_codes (code_hash, name, created_at, expires_at, admin) VALUES (?, ?, ?, ?, ?)",
+		"INSERT INTO pairing_codes (code_hash, user_id, name, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
 	).run(
 		sha256(normalizePairingCode(code)),
+		userId,
 		name.slice(0, 64),
 		now,
 		expiresAt,
-		admin ? 1 : 0,
 	);
 	db.query(
 		"DELETE FROM pairing_codes WHERE expires_at < ? AND used_at IS NULL",
@@ -73,53 +79,64 @@ export function createPairingCode(
 
 /**
  * Exchanges a pairing code for a device token. Returns null for unknown, used or expired codes
- * (the caller counts that as an auth failure). The device becomes an admin when the code says so
- * or when no active admin is left (the first device of a new server).
+ * and for codes of a disabled or deleted user (the caller counts that as an auth failure). The
+ * device belongs to the code's user.
  */
 export function redeemPairingCode(
 	db: Database,
 	code: string,
 	deviceName: string | undefined,
 	now = Date.now(),
-): { token: string; device: Device } | null {
+): { token: string; device: Device; user: User } | null {
 	const hash = sha256(normalizePairingCode(code));
 	return db.transaction(() => {
 		const row = db
 			.query(
-				"SELECT name, expires_at, admin FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL",
+				"SELECT name, expires_at, user_id FROM pairing_codes WHERE code_hash = ? AND used_at IS NULL",
 			)
-			.get(hash) as { name: string; expires_at: number; admin: number } | null;
+			.get(hash) as {
+			name: string;
+			expires_at: number;
+			user_id: number;
+		} | null;
 		if (!row || row.expires_at < now) return null;
+		const user = getUser(db, row.user_id);
+		if (!user || user.disabled_at !== null) return null;
 		const token = newDeviceToken();
 		const device: Device = {
 			id: crypto.randomUUID(),
+			user_id: user.id,
 			name: (deviceName?.trim() || row.name).slice(0, 64),
 			created_at: now,
 			last_seen_at: null,
 			revoked_at: null,
-			is_admin: row.admin === 1 || !hasActiveAdmin(db) ? 1 : 0,
 		};
 		db.query(
-			"INSERT INTO devices (id, name, token_hash, created_at, is_admin) VALUES (?, ?, ?, ?, ?)",
-		).run(device.id, device.name, sha256(token), now, device.is_admin);
+			"INSERT INTO devices (id, user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+		).run(device.id, user.id, device.name, sha256(token), now);
 		db.query(
 			"UPDATE pairing_codes SET used_at = ?, device_id = ? WHERE code_hash = ?",
 		).run(now, device.id, hash);
-		return { token, device };
+		return { token, device, user };
 	})();
 }
 
-/** The active device for a bearer token, or null. Updates last_seen at most once a minute. */
+/**
+ * The active device and user for a bearer token, or null (unknown or revoked token, disabled or
+ * deleted user). Updates last_seen at most once a minute.
+ */
 export function authenticate(
 	db: Database,
 	token: string,
 	now = Date.now(),
-): Device | null {
+): Session | null {
 	if (!token.startsWith("sb_") || token.length > 100) return null;
 	const device = db
 		.query(`SELECT ${DEVICE_COLS} FROM devices WHERE token_hash = ?`)
 		.get(sha256(token)) as Device | null;
 	if (!device || device.revoked_at !== null) return null;
+	const user = getUser(db, device.user_id);
+	if (!user || user.disabled_at !== null) return null;
 	if (!device.last_seen_at || now - device.last_seen_at > 60_000) {
 		db.query("UPDATE devices SET last_seen_at = ? WHERE id = ?").run(
 			now,
@@ -127,27 +144,47 @@ export function authenticate(
 		);
 		device.last_seen_at = now;
 	}
-	return device;
+	return { device, user };
 }
 
-export function listDevices(db: Database): Device[] {
-	return db
-		.query(`SELECT ${DEVICE_COLS} FROM devices ORDER BY created_at`)
-		.all() as Device[];
+/** Devices of one user, or of everyone (null: the admin CLI). */
+export function listDevices(db: Database, userId: number | null): Device[] {
+	return (
+		userId === null
+			? db.query(`SELECT ${DEVICE_COLS} FROM devices ORDER BY created_at`).all()
+			: db
+					.query(
+						`SELECT ${DEVICE_COLS} FROM devices WHERE user_id = ? ORDER BY created_at`,
+					)
+					.all(userId)
+	) as Device[];
 }
 
-/** Revokes by full id or a unique id prefix (≥ 6 chars). Returns the revoked device or null. */
+/**
+ * Revokes by full id or a unique id prefix (≥ 6 chars), among one user's devices (or everyone's
+ * with null). Returns the revoked device or null.
+ */
 export function revokeDevice(
 	db: Database,
 	idOrPrefix: string,
+	userId: number | null,
 	now = Date.now(),
 ): Device | null {
 	if (idOrPrefix.length < 6) return null;
-	const matches = db
-		.query(
-			`SELECT ${DEVICE_COLS} FROM devices WHERE id LIKE ? || '%' AND revoked_at IS NULL`,
-		)
-		.all(idOrPrefix.replace(/[%_]/g, "")) as Device[];
+	const prefix = idOrPrefix.replace(/[%_]/g, "");
+	const matches = (
+		userId === null
+			? db
+					.query(
+						`SELECT ${DEVICE_COLS} FROM devices WHERE id LIKE ? || '%' AND revoked_at IS NULL`,
+					)
+					.all(prefix)
+			: db
+					.query(
+						`SELECT ${DEVICE_COLS} FROM devices WHERE id LIKE ? || '%' AND revoked_at IS NULL AND user_id = ?`,
+					)
+					.all(prefix, userId)
+	) as Device[];
 	if (matches.length !== 1) return null;
 	const device = matches[0] as Device;
 	db.query("UPDATE devices SET revoked_at = ? WHERE id = ?").run(
@@ -155,35 +192,4 @@ export function revokeDevice(
 		device.id,
 	);
 	return { ...device, revoked_at: now };
-}
-
-export function hasActiveAdmin(db: Database): boolean {
-	return (
-		db
-			.query(
-				"SELECT 1 FROM devices WHERE is_admin = 1 AND revoked_at IS NULL LIMIT 1",
-			)
-			.get() !== null
-	);
-}
-
-/** Grants or removes admin rights by full id or a unique id prefix (≥ 6 chars). */
-export function setAdmin(
-	db: Database,
-	idOrPrefix: string,
-	admin: boolean,
-): Device | null {
-	if (idOrPrefix.length < 6) return null;
-	const matches = db
-		.query(
-			`SELECT ${DEVICE_COLS} FROM devices WHERE id LIKE ? || '%' AND revoked_at IS NULL`,
-		)
-		.all(idOrPrefix.replace(/[%_]/g, "")) as Device[];
-	if (matches.length !== 1) return null;
-	const device = matches[0] as Device;
-	db.query("UPDATE devices SET is_admin = ? WHERE id = ?").run(
-		admin ? 1 : 0,
-		device.id,
-	);
-	return { ...device, is_admin: admin ? 1 : 0 };
 }

@@ -1,0 +1,141 @@
+#!/bin/sh
+# springbud-account: creates and removes the Unix accounts of Springbud users. Installed
+# root-owned; the server (user bun) may run only this, as root, through sudo:
+#
+#   springbud-account sync [--adopt <id>] <id>:<uid> …   on every start: the accounts, homes and
+#                                                        workspaces of all users (the image's
+#                                                        /etc/passwd starts empty of them)
+#   springbud-account ensure <id> <uid>                  a new user
+#   springbud-account remove <id> <uid>                  a deleted user: processes, account, files
+#
+# Each user gets the account sb-u<id> with the uid from the database (reserved range 20000-29999),
+# a primary group of its own, and membership in springbud-agents (the group the sudoers rule
+# lets the server start the launcher as). Homes are /agent-home/u<id> and workspaces
+# /workspace/u<id>, mode 700, owned by the account; /agent-home and /workspace themselves are
+# root-owned 711, so no account can list or enter another's.
+#
+# --adopt <id> moves the files of the single-user layout (the old "agent" user's home directly in
+# /agent-home, and /workspace/<target>) into user <id>'s home and workspace, once.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 022
+HOMES=/agent-home
+WS=/workspace
+GROUP=springbud-agents
+
+die() {
+	echo "springbud-account: $*" >&2
+	exit 64
+}
+
+check() {
+	case $1 in '' | 0* | *[!0-9]*) die "bad user id" ;; esac
+	[ ${#1} -le 4 ] || die "bad user id"
+	case $2 in '' | 0* | *[!0-9]*) die "bad uid" ;; esac
+	[ "$2" -ge 20000 ] && [ "$2" -le 29999 ] || die "uid $2 is outside the reserved range"
+}
+
+roots() {
+	for d in "$HOMES" "$WS"; do
+		[ -L "$d" ] && die "$d is a symbolic link"
+		mkdir -p "$d"
+		chown root:root "$d"
+		chmod 711 "$d"
+	done
+}
+
+privdir() {
+	[ -L "$1" ] && die "$1 is a symbolic link"
+	[ -d "$1" ] || mkdir "$1"
+	chown "$2:$2" "$1"
+	chmod 700 "$1"
+}
+
+ensure() {
+	check "$1" "$2"
+	name=sb-u$1
+	if entry=$(getent passwd "$name"); then
+		[ "$(printf '%s' "$entry" | cut -d: -f3)" = "$2" ] || die "$name exists with another uid"
+	else
+		getent passwd "$2" >/dev/null && die "uid $2 is taken"
+		getent group "$name" >/dev/null || {
+			getent group "$2" >/dev/null && die "gid $2 is taken"
+			groupadd -g "$2" "$name"
+		}
+		useradd -u "$2" -g "$2" -G "$GROUP" -d "$HOMES/u$1" -M -s /bin/bash "$name"
+	fi
+	privdir "$HOMES/u$1" "$2"
+	privdir "$WS/u$1" "$2"
+}
+
+# Whether $1 is a per-user directory name (u<digits>).
+is_user_dir() {
+	case $1 in u[1-9]*) case ${1#u} in *[!0-9]*) return 1 ;; *) return 0 ;; esac ;; esac
+	return 1
+}
+
+adopt() {
+	check "$1" "$2"
+	marker=$HOMES/.springbud-adopted
+	[ -e "$marker" ] && return 0
+	for root in "$HOMES" "$WS"; do
+		for src in "$root"/* "$root"/.[!.]* "$root"/..?*; do
+			[ -e "$src" ] || [ -L "$src" ] || continue
+			base=${src##*/}
+			is_user_dir "$base" && continue
+			[ "$base" = .springbud-adopted ] && continue
+			dst=$root/u$1/$base
+			if [ -e "$dst" ] || [ -L "$dst" ]; then
+				echo "springbud-account: kept $src ($dst exists)" >&2
+				continue
+			fi
+			mv -- "$src" "$dst"
+			chown -R -h "$2:$2" "$dst"
+		done
+	done
+	: >"$marker"
+	chmod 600 "$marker"
+}
+
+remove() {
+	check "$1" "$2"
+	name=sb-u$1
+	if entry=$(getent passwd "$name"); then
+		[ "$(printf '%s' "$entry" | cut -d: -f3)" = "$2" ] || die "$name has another uid"
+	fi
+	for p in /proc/[0-9]*; do
+		[ "$(stat -c %u "$p" 2>/dev/null || true)" = "$2" ] && kill -KILL "${p#/proc/}" 2>/dev/null || true
+	done
+	userdel "$name" 2>/dev/null || true
+	groupdel "$name" 2>/dev/null || true
+	rm -rf -- "${HOMES:?}/u$1" "${WS:?}/u$1"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+case $cmd in
+sync)
+	adopt_id=""
+	if [ "${1:-}" = --adopt ]; then
+		adopt_id=${2:-}
+		shift 2 || die "usage"
+	fi
+	roots
+	for pair in "$@"; do
+		id=${pair%%:*}
+		uid=${pair#*:}
+		ensure "$id" "$uid"
+		[ "$id" = "$adopt_id" ] && adopt "$id" "$uid"
+	done
+	;;
+ensure)
+	[ $# -eq 2 ] || die "usage: ensure <id> <uid>"
+	roots
+	ensure "$1" "$2"
+	;;
+remove)
+	[ $# -eq 2 ] || die "usage: remove <id> <uid>"
+	remove "$1" "$2"
+	;;
+*) die "usage: springbud-account sync|ensure|remove …" ;;
+esac

@@ -1,0 +1,250 @@
+// Household members: one row per person. Everything a user owns (devices, notes, conversations,
+// settings, connected apps, usage) carries their user_id; UserData (data.ts) is the one place
+// that reads and writes it scoped to a user.
+import type { Database } from "bun:sqlite";
+
+export type User = {
+	id: number;
+	name: string;
+	/** 1 for admins: they manage users. Per user, not per device. */
+	is_admin: number;
+	/** The uid of the user's agent account (sb-u<id>), fixed at creation. */
+	unix_uid: number;
+	created_at: number;
+	disabled_at: number | null;
+	daily_note_limit: number | null;
+	daily_spend_limit_usd: number | null;
+	ntfy_url: string | null;
+};
+
+/** Uids of the agent accounts: UID_BASE + user id, inside the range springbud-account accepts. */
+export const UID_BASE = 20000;
+export const MAX_USER_ID = 9999;
+
+export class UserError extends Error {
+	constructor(
+		message: string,
+		readonly status = 400,
+	) {
+		super(message);
+	}
+}
+
+/** The Unix account a user's agent CLIs run as. */
+export function accountName(userId: number): string {
+	return `sb-u${userId}`;
+}
+
+// Letters (Swedish included), digits, spaces, dots, dashes, underscores; 1–32 characters.
+const NAME_RE = /^[\p{L}\p{N}][\p{L}\p{N} ._-]{0,31}$/u;
+
+export function validUserName(name: unknown): name is string {
+	return typeof name === "string" && NAME_RE.test(name) && name.trim() === name;
+}
+
+export function getUser(db: Database, id: number): User | null {
+	return db.query("SELECT * FROM users WHERE id = ?").get(id) as User | null;
+}
+
+export function listUsers(db: Database): User[] {
+	return db.query("SELECT * FROM users ORDER BY id").all() as User[];
+}
+
+/** A user by id ("2", "u2", "sb-u2") or by name (case-insensitive). */
+export function findUser(db: Database, ref: string): User | null {
+	const m = ref.trim().match(/^(?:sb-)?u?(\d{1,4})$/i);
+	if (m) {
+		const byId = getUser(db, Number(m[1]));
+		if (byId) return byId;
+	}
+	return db
+		.query("SELECT * FROM users WHERE name = ? COLLATE NOCASE")
+		.get(ref.trim()) as User | null;
+}
+
+export function createUser(
+	db: Database,
+	name: string,
+	opts: { admin?: boolean; now?: number } = {},
+): User {
+	if (!validUserName(name))
+		throw new UserError(
+			"A name is 1–32 letters, digits, spaces, dots, dashes or underscores.",
+		);
+	return db.transaction(() => {
+		if (findUserByName(db, name))
+			throw new UserError(`There is already a user called ${name}.`, 409);
+		// AUTOINCREMENT never reuses an id, so the uid of a deleted user is never handed out again.
+		const seq =
+			(
+				db
+					.query("SELECT seq FROM sqlite_sequence WHERE name = 'users'")
+					.get() as { seq: number } | null
+			)?.seq ?? 0;
+		const max =
+			(db.query("SELECT MAX(id) AS m FROM users").get() as { m: number | null })
+				.m ?? 0;
+		const id = Math.max(seq, max) + 1;
+		if (id > MAX_USER_ID) throw new UserError("No more user ids left.", 409);
+		db.query(
+			"INSERT INTO users (id, name, is_admin, unix_uid, created_at) VALUES (?, ?, ?, ?, ?)",
+		).run(id, name, opts.admin ? 1 : 0, UID_BASE + id, opts.now ?? Date.now());
+		return getUser(db, id) as User;
+	})();
+}
+
+function findUserByName(db: Database, name: string): User | null {
+	return db
+		.query("SELECT * FROM users WHERE name = ? COLLATE NOCASE")
+		.get(name) as User | null;
+}
+
+export function renameUser(db: Database, id: number, name: string): User {
+	if (!validUserName(name))
+		throw new UserError(
+			"A name is 1–32 letters, digits, spaces, dots, dashes or underscores.",
+		);
+	const other = findUserByName(db, name);
+	if (other && other.id !== id)
+		throw new UserError(`There is already a user called ${name}.`, 409);
+	if (!db.query("UPDATE users SET name = ? WHERE id = ?").run(name, id).changes)
+		throw new UserError("No such user.", 404);
+	return getUser(db, id) as User;
+}
+
+function activeAdmins(db: Database): number {
+	return (
+		db
+			.query(
+				"SELECT COUNT(*) AS n FROM users WHERE is_admin = 1 AND disabled_at IS NULL",
+			)
+			.get() as { n: number }
+	).n;
+}
+
+/** Throws when the change would leave no active admin. */
+function keepAnAdmin(db: Database, user: User): void {
+	if (user.is_admin && !user.disabled_at && activeAdmins(db) <= 1)
+		throw new UserError("At least one active admin has to stay.", 409);
+}
+
+export function setUserAdmin(db: Database, id: number, admin: boolean): User {
+	return db.transaction(() => {
+		const user = getUser(db, id);
+		if (!user) throw new UserError("No such user.", 404);
+		if (!admin) keepAnAdmin(db, user);
+		db.query("UPDATE users SET is_admin = ? WHERE id = ?").run(
+			admin ? 1 : 0,
+			id,
+		);
+		return getUser(db, id) as User;
+	})();
+}
+
+/** A disabled user's devices stop working and their queued notes are not processed. */
+export function setUserDisabled(
+	db: Database,
+	id: number,
+	disabled: boolean,
+	now = Date.now(),
+): User {
+	return db.transaction(() => {
+		const user = getUser(db, id);
+		if (!user) throw new UserError("No such user.", 404);
+		if (disabled) keepAnAdmin(db, user);
+		db.query("UPDATE users SET disabled_at = ? WHERE id = ?").run(
+			disabled ? (user.disabled_at ?? now) : null,
+			id,
+		);
+		return getUser(db, id) as User;
+	})();
+}
+
+/** Per-user caps: a number overrides the default, null goes back to it, 0 means no cap. */
+export function setUserLimits(
+	db: Database,
+	id: number,
+	limits: {
+		dailyNotes?: number | null;
+		dailySpendUsd?: number | null;
+		ntfyUrl?: string | null;
+	},
+): User {
+	const user = getUser(db, id);
+	if (!user) throw new UserError("No such user.", 404);
+	const notes =
+		limits.dailyNotes === undefined ? user.daily_note_limit : limits.dailyNotes;
+	const spend =
+		limits.dailySpendUsd === undefined
+			? user.daily_spend_limit_usd
+			: limits.dailySpendUsd;
+	const ntfy = limits.ntfyUrl === undefined ? user.ntfy_url : limits.ntfyUrl;
+	if (notes !== null && !(Number.isInteger(notes) && notes >= 0))
+		throw new UserError("The daily note limit is a whole number ≥ 0.");
+	if (spend !== null && !(Number.isFinite(spend) && spend >= 0))
+		throw new UserError("The daily spend limit is a number ≥ 0.");
+	if (ntfy !== null && !/^https:\/\/[^\s]+$/.test(ntfy))
+		throw new UserError("The ntfy URL must start with https://.");
+	db.query(
+		"UPDATE users SET daily_note_limit = ?, daily_spend_limit_usd = ?, ntfy_url = ? WHERE id = ?",
+	).run(notes, spend, ntfy, id);
+	return getUser(db, id) as User;
+}
+
+/**
+ * Deletes a user and everything they own in the database (devices, pairing codes, notes,
+ * conversations, settings, usage, connected apps with their encrypted tokens, sign-ins in
+ * progress). Returns the audio files to delete. The agent account and its files are removed by
+ * the caller (UnixAccounts.remove).
+ */
+export function deleteUserRows(
+	db: Database,
+	id: number,
+): { user: User; audio: string[] } {
+	return db.transaction(() => {
+		const user = getUser(db, id);
+		if (!user) throw new UserError("No such user.", 404);
+		if (user.is_admin && activeAdmins(db) <= 1 && !user.disabled_at)
+			throw new UserError("At least one active admin has to stay.", 409);
+		const audio = (
+			db
+				.query(
+					"SELECT audio_path FROM notes WHERE user_id = ? AND audio_path IS NOT NULL",
+				)
+				.all(id) as { audio_path: string }[]
+		).map((r) => r.audio_path);
+		// Explicit, child tables first; the foreign keys cascade the same way as a backstop.
+		for (const table of [
+			"oauth_flows",
+			"app_permissions",
+			"apps",
+			"notes",
+			"pairing_codes",
+			"devices",
+			"conversations",
+			"user_settings",
+			"usage_daily",
+		])
+			db.query(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
+		db.query("DELETE FROM users WHERE id = ?").run(id);
+		return { user, audio };
+	})();
+}
+
+/** What the admin API shows about a user: no notes, transcripts or secrets. */
+export function userView(u: User) {
+	return {
+		id: u.id,
+		name: u.name,
+		isAdmin: u.is_admin === 1,
+		disabled: u.disabled_at !== null,
+		account: accountName(u.id),
+		uid: u.unix_uid,
+		createdAt: new Date(u.created_at).toISOString(),
+		limits: {
+			dailyNotes: u.daily_note_limit,
+			dailySpendUsd: u.daily_spend_limit_usd,
+		},
+		ntfy: u.ntfy_url !== null,
+	};
+}

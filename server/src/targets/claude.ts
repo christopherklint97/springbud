@@ -1,14 +1,16 @@
 import { CLAUDE_DANGEROUS_TOOLS, type ClaudeTargetConfig } from "../config.ts";
 import {
 	agentPrompt,
-	childEnv,
+	appsConfigArg,
 	errorExcerpt,
 	type HandoffInput,
 	type HandoffOutput,
+	type Launch,
 	type RunResult,
 	type RunSpec,
 	runProcess,
 	type TargetRunner,
+	userWorkdir,
 	validSessionRef,
 } from "./runner.ts";
 
@@ -56,14 +58,15 @@ export function claudeToolLists(t: ClaudeTargetConfig): {
 }
 
 /**
- * argv for `claude -p`. The prompt is not in argv (it goes in on stdin), and nothing long-lived
- * is either: the CLI authenticates with the sign-in stored in its own HOME, and the connected
- * apps' endpoint takes a token that only works for this run.
+ * argv for `claude -p`. Nothing secret is in it: the prompt goes in on stdin, the CLI
+ * authenticates with the sign-in stored in the user's own HOME, and the connected apps' config
+ * (with this run's token) is a file the launcher writes into that HOME in place of the
+ * "@springbud-apps:<url>" placeholder.
  */
 export function buildClaudeArgs(
 	t: ClaudeTargetConfig,
 	session: { id: string; resume: boolean },
-	apps?: { url: string; token: string } | null,
+	apps?: { url: string } | null,
 ): string[] {
 	const { allowed, denied } = claudeToolLists(t);
 	// The connected apps' tools: the proxy decides which exist and queues the risky ones.
@@ -89,7 +92,7 @@ export function buildClaudeArgs(
 	// Resumed sessions do not keep MCP config or tool lists, so they are passed on every run.
 	const mcp: string[] = [];
 	if (t.mcpConfig) mcp.push(t.mcpConfig);
-	if (apps) mcp.push(claudeAppsConfig(apps));
+	if (apps) mcp.push(appsConfigArg(apps.url));
 	if (t.mcpConfig) args.push("--strict-mcp-config");
 	if (mcp.length) args.push("--mcp-config", ...mcp);
 	if (t.model) args.push("--model", t.model);
@@ -103,22 +106,6 @@ export function buildClaudeArgs(
 
 /** The MCP server name of the connected apps in the agents' config. */
 export const APPS_SERVER = "springbud";
-
-/**
- * Inline MCP config for the run's proxy endpoint. The token is valid for this run only, for the
- * tools enabled for this target, and is revoked when the run ends.
- */
-export function claudeAppsConfig(apps: { url: string; token: string }): string {
-	return JSON.stringify({
-		mcpServers: {
-			[APPS_SERVER]: {
-				type: "http",
-				url: apps.url,
-				headers: { Authorization: `Bearer ${apps.token}` },
-			},
-		},
-	});
-}
 
 export type ClaudeResult = {
 	text: string;
@@ -159,25 +146,24 @@ export class ClaudeCodeRunner implements TargetRunner {
 	constructor(
 		private readonly target: ClaudeTargetConfig,
 		private readonly opts: {
-			bin: string;
-			agentHome: string;
-			timeZone: string;
+			launch: Launch;
 			timeoutMs: number;
-			runAs?: string;
 			run?: (spec: RunSpec) => Promise<RunResult>;
 		},
 	) {}
 
 	spec(input: HandoffInput, session: { id: string; resume: boolean }): RunSpec {
+		const account = input.user.account;
 		return {
-			bin: this.opts.bin,
+			cli: "claude",
 			args: buildClaudeArgs(this.target, session, input.apps),
-			cwd: this.target.workdir,
-			env: childEnv(this.opts.agentHome, this.opts.timeZone),
+			workdir: userWorkdir(this.target.workdir, account, this.opts.launch),
 			stdin: agentPrompt(input),
+			appsToken: input.apps?.token ?? null,
 			timeoutMs:
 				(this.target.timeoutSeconds ?? 0) * 1000 || this.opts.timeoutMs,
-			runAs: this.opts.runAs,
+			account,
+			launch: this.opts.launch,
 		};
 	}
 

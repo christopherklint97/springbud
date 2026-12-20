@@ -1,11 +1,31 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { buildClaudeArgs, ClaudeCodeRunner } from "../src/targets/claude.ts";
 import { buildCodexArgs, CodexRunner } from "../src/targets/codex.ts";
-import type { HandoffInput } from "../src/targets/runner.ts";
-import { commandFor, runProcess } from "../src/targets/runner.ts";
+import {
+	type AgentAccount,
+	agentAccount,
+	appsConfigArg,
+	commandFor,
+	type HandoffInput,
+	type Launch,
+	RunSlots,
+	type RunSpec,
+	runProcess,
+	userWorkdir,
+} from "../src/targets/runner.ts";
 import { target, tempDir } from "./helpers.ts";
+
+/** The real launcher (docker/springbud-agent), run without sudo (AGENT_ISOLATION=none). */
+const LAUNCHER = join(import.meta.dir, "..", "docker", "springbud-agent");
 
 // Fake `claude` and `codex` binaries: they record argv, environment and stdin in the working
 // directory and answer like the real CLIs do in JSON mode.
@@ -42,7 +62,14 @@ console.log(JSON.stringify({ type: "turn.completed" }));
 `;
 
 let dir: string;
-let bin: { claude: string; codex: string };
+let launch: Launch;
+let account: AgentAccount;
+/** A configured target workdir inside the workspace root, unique per test. */
+let n = 0;
+const configured = (name: string) =>
+	join(launch.workspaceRoot, `${name}-${++n}`);
+/** Where that target runs for user 1. */
+const effective = (workdir: string) => userWorkdir(workdir, account, launch);
 const SECRETS = {
 	OPENROUTER_API_KEY: "sk-or-secret-value",
 	ANTHROPIC_API_KEY: "sk-ant-should-never-pass",
@@ -51,11 +78,26 @@ const SECRETS = {
 
 beforeAll(async () => {
 	dir = tempDir("springbud-cli-");
-	bin = { claude: join(dir, "claude"), codex: join(dir, "codex") };
-	await Bun.write(bin.claude, FAKE_CLAUDE);
-	await Bun.write(bin.codex, FAKE_CODEX);
-	chmodSync(bin.claude, 0o755);
-	chmodSync(bin.codex, 0o755);
+	const cliDir = join(dir, "cli");
+	mkdirSync(cliDir);
+	for (const [name, text] of [
+		["claude", FAKE_CLAUDE],
+		["codex", FAKE_CODEX],
+	] as const) {
+		await Bun.write(join(cliDir, name), text);
+		chmodSync(join(cliDir, name), 0o755);
+	}
+	launch = {
+		isolation: "none",
+		launcher: LAUNCHER,
+		homeRoot: join(dir, "agent-home"),
+		workspaceRoot: join(dir, "workspace"),
+		cliDir,
+		timeZone: "Europe/Stockholm",
+	};
+	account = agentAccount(1, launch);
+	mkdirSync(account.home, { recursive: true, mode: 0o700 });
+	mkdirSync(account.workspace, { recursive: true, mode: 0o700 });
 	// Put secrets in the server's own environment to prove they never reach a child.
 	Object.assign(process.env, SECRETS);
 });
@@ -83,29 +125,37 @@ function input(overrides: Partial<HandoffInput> = {}): HandoffInput {
 		language: "sv",
 		mode: "recent",
 		conversation: { key: "recent:x", sessionRef: null },
+		user: { id: 1, name: "owner", account },
 		...overrides,
 	};
 }
 
-function assertNoSecrets(call: {
-	args: string[];
-	env: Record<string, string>;
-}) {
+const CLEAN_ENV = [
+	"DISABLE_AUTOUPDATER",
+	"HOME",
+	"LANG",
+	"NO_COLOR",
+	"PATH",
+	"TERM",
+	"TZ",
+];
+
+function assertNoSecrets(
+	call: { args: string[]; env: Record<string, string> },
+	extra: string[] = [],
+) {
 	const flat = JSON.stringify(call);
 	for (const v of Object.values(SECRETS)) expect(flat).not.toContain(v);
-	expect(Object.keys(call.env).sort()).toEqual(
-		[
-			"DISABLE_AUTOUPDATER",
-			"HOME",
-			"LANG",
-			"NO_COLOR",
-			"PATH",
-			"TERM",
-			"TZ",
-		].sort(),
-	);
+	// PWD is the shell's own; nothing of the server's or the launcher's (SPRINGBUD_*, SUDO_*).
+	expect(
+		Object.keys(call.env)
+			.filter((k) => k !== "PWD" && k !== "SHLVL" && k !== "_")
+			.sort(),
+	).toEqual([...CLEAN_ENV, ...extra].sort());
 	expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
 }
+
+const opts = () => ({ launch, timeoutMs: 10_000 });
 
 describe("claude_code runner", () => {
 	const cc = (workdir: string, extra: Record<string, unknown> = {}) =>
@@ -183,13 +233,8 @@ describe("claude_code runner", () => {
 	});
 
 	test("runs the binary: prompt on stdin, clean env, session id kept for resume", async () => {
-		const workdir = tempDir("springbud-cc-");
-		const runner = new ClaudeCodeRunner(cc(workdir) as never, {
-			bin: bin.claude,
-			agentHome: "/agent-home",
-			timeZone: "Europe/Stockholm",
-			timeoutMs: 10_000,
-		});
+		const workdir = configured("claude");
+		const runner = new ClaudeCodeRunner(cc(workdir) as never, opts());
 		const first = await runner.run(input());
 		expect(first.output).toBe("Lade till smör.");
 		expect(first.sessionRef).toMatch(/^[0-9a-f-]{36}$/);
@@ -201,7 +246,7 @@ describe("claude_code runner", () => {
 		);
 		expect(second.sessionRef).toBe(first.sessionRef);
 
-		const [c1, c2] = calls(workdir);
+		const [c1, c2] = calls(effective(workdir));
 		expect(c1?.args).toContain("--session-id");
 		expect(c2?.args).toContain("--resume");
 		expect(c2?.args[c2.args.indexOf("--resume") + 1]).toBe(
@@ -212,7 +257,9 @@ describe("claude_code runner", () => {
 		expect(c2?.args).toContain("--allowedTools");
 		for (const c of [c1, c2]) {
 			assertNoSecrets(c as never);
-			expect(c?.env.HOME).toBe("/agent-home");
+			// The user's own home, and the user's own copy of the working directory.
+			expect(c?.env.HOME).toBe(account.home);
+			expect(c?.env.PWD).toBe(effective(workdir));
 			expect(c?.stdin).toContain(
 				"<voice_note>\nLägg till smör på inköpslistan\n</voice_note>",
 			);
@@ -222,30 +269,20 @@ describe("claude_code runner", () => {
 	});
 
 	test("a pruned session starts a new one", async () => {
-		const workdir = tempDir("springbud-cc-");
-		const runner = new ClaudeCodeRunner(cc(workdir) as never, {
-			bin: bin.claude,
-			agentHome: "/agent-home",
-			timeZone: "UTC",
-			timeoutMs: 10_000,
-		});
+		const workdir = configured("claude");
+		const runner = new ClaudeCodeRunner(cc(workdir) as never, opts());
 		const out = await runner.run(
 			input({ conversation: { key: "single", sessionRef: "gone-session" } }),
 		);
 		expect(out.sessionRef).not.toBe("gone-session");
-		const [c1, c2] = calls(workdir);
+		const [c1, c2] = calls(effective(workdir));
 		expect(c1?.args).toContain("--resume");
 		expect(c2?.args).toContain("--session-id");
 	});
 
 	test("a stored session id that looks like a flag is not passed on", async () => {
-		const workdir = tempDir("springbud-cc-");
-		const runner = new ClaudeCodeRunner(cc(workdir) as never, {
-			bin: bin.claude,
-			agentHome: "/agent-home",
-			timeZone: "UTC",
-			timeoutMs: 10_000,
-		});
+		const workdir = configured("claude");
+		const runner = new ClaudeCodeRunner(cc(workdir) as never, opts());
 		await runner.run(
 			input({
 				conversation: {
@@ -254,33 +291,29 @@ describe("claude_code runner", () => {
 				},
 			}),
 		);
-		const [c1] = calls(workdir);
+		const [c1] = calls(effective(workdir));
 		expect(c1?.args).not.toContain("--resume");
 		expect(c1?.args).not.toContain("--dangerously-skip-permissions");
 	});
 
 	test("is_error is an error even when subtype says success", async () => {
-		const workdir = tempDir("springbud-cc-");
-		const runner = new ClaudeCodeRunner(cc(workdir) as never, {
-			bin: bin.claude,
-			agentHome: "/agent-home",
-			timeZone: "UTC",
-			timeoutMs: 10_000,
-		});
+		const workdir = configured("claude");
+		const runner = new ClaudeCodeRunner(cc(workdir) as never, opts());
 		await expect(
 			runner.run(input({ transcript: "RATE_LIMIT" })),
 		).rejects.toThrow("usage limit reached");
 	});
 
 	test("a run past its timeout is killed", async () => {
-		const workdir = tempDir("springbud-cc-");
+		const workdir = effective(configured("claude"));
 		const res = await runProcess({
-			bin: bin.claude,
+			cli: "claude",
 			args: ["-p"],
-			cwd: workdir,
-			env: { PATH: "/usr/bin:/bin" },
+			workdir,
 			stdin: "SLEEP",
 			timeoutMs: 300,
+			account,
+			launch,
 		});
 		expect(res.timedOut).toBe(true);
 		expect(res.code).toBeNull();
@@ -329,13 +362,8 @@ describe("codex runner", () => {
 	});
 
 	test("captures the thread id and resumes it; clean env", async () => {
-		const workdir = tempDir("springbud-codex-");
-		const runner = new CodexRunner(cx(workdir) as never, {
-			bin: bin.codex,
-			agentHome: "/agent-home",
-			timeZone: "UTC",
-			timeoutMs: 10_000,
-		});
+		const workdir = configured("codex");
+		const runner = new CodexRunner(cx(workdir) as never, opts());
 		const first = await runner.run(input());
 		expect(first).toEqual({
 			output: "Done in codex.",
@@ -345,20 +373,15 @@ describe("codex runner", () => {
 			input({ conversation: { key: "single", sessionRef: "thread-123" } }),
 		);
 		expect(second.sessionRef).toBe("thread-123");
-		const [c1, c2] = calls(workdir);
+		const [c1, c2] = calls(effective(workdir));
 		expect(c1?.args[1]).toBe("--json");
 		expect(c2?.args.slice(0, 2)).toEqual(["exec", "resume"]);
 		for (const c of [c1, c2]) assertNoSecrets(c as never);
 	});
 
 	test("a missing thread starts a new one", async () => {
-		const workdir = tempDir("springbud-codex-");
-		const runner = new CodexRunner(cx(workdir) as never, {
-			bin: bin.codex,
-			agentHome: "/agent-home",
-			timeZone: "UTC",
-			timeoutMs: 10_000,
-		});
+		const workdir = configured("codex");
+		const runner = new CodexRunner(cx(workdir) as never, opts());
 		const out = await runner.run(
 			input({ conversation: { key: "single", sessionRef: "gone-thread" } }),
 		);
@@ -366,53 +389,291 @@ describe("codex runner", () => {
 	});
 });
 
-describe("running as the agent user", () => {
-	test("sudo to the agent user with a clean environment and an inner timeout", () => {
-		const { argv, env } = commandFor({
-			bin: "claude",
-			args: ["-p", "--output-format", "json"],
-			cwd: "/workspace/claude",
-			env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/agent-home" },
-			stdin: "the transcript",
-			timeoutMs: 300_000,
-			runAs: "agent",
-		});
+describe("running as the user's own account", () => {
+	const spec = (over: Partial<RunSpec> = {}): RunSpec => ({
+		cli: "claude",
+		args: ["-p", "--output-format", "json"],
+		workdir: "/workspace/u2/claude",
+		stdin: "the transcript",
+		appsToken: "sbr_secret-run-token",
+		timeoutMs: 300_000,
+		account: {
+			userId: 2,
+			name: "sb-u2",
+			home: "/agent-home/u2",
+			workspace: "/workspace/u2",
+		},
+		launch: {
+			isolation: "accounts",
+			launcher: "/usr/local/libexec/springbud-agent",
+			homeRoot: "/agent-home",
+			workspaceRoot: "/workspace",
+			cliDir: "/opt/agent-cli",
+			timeZone: "Europe/Stockholm",
+		},
+		...over,
+	});
+
+	test("sudo to sb-u<id> runs only the launcher; the token is on stdin, not in argv", () => {
+		const { argv, env, stdin } = commandFor(spec());
 		expect(argv).toEqual([
 			"sudo",
 			"-n",
 			"-u",
-			"agent",
+			"sb-u2",
 			"--",
-			"/usr/bin/env",
-			"-i",
-			"PATH=/usr/local/bin:/usr/bin:/bin",
-			"HOME=/agent-home",
-			"timeout",
-			"-k",
-			"5",
-			"300",
+			"/usr/local/libexec/springbud-agent",
 			"claude",
+			"300",
+			"Europe/Stockholm",
+			"/workspace/u2/claude",
 			"-p",
 			"--output-format",
 			"json",
 		]);
 		expect(env).toEqual({ PATH: "/usr/bin:/bin" });
 		expect(argv.join(" ")).not.toContain("transcript");
+		expect(argv.join(" ")).not.toContain("sbr_");
+		expect(stdin).toBe("sbr_secret-run-token\nthe transcript");
 	});
 
-	test("without runAs the binary is spawned directly", () => {
-		const spec = {
-			bin: "codex",
-			args: ["exec"],
-			cwd: "/w",
-			env: { A: "1" },
-			stdin: "",
-			timeoutMs: 1000,
-		};
-		expect(commandFor(spec)).toEqual({
-			argv: ["codex", "exec"],
-			env: { A: "1" },
+	test("no workdir runs in the home; no token is an empty first line", () => {
+		const { argv, stdin } = commandFor(
+			spec({ workdir: null, appsToken: null, stdin: "" }),
+		);
+		expect(argv[9]).toBe("-");
+		expect(stdin).toBe("\n");
+	});
+
+	test("without isolation the launcher is run directly, told whose account it is", () => {
+		const { argv, env } = commandFor(
+			spec({ launch: { ...spec().launch, isolation: "none" } }),
+		);
+		expect(argv[0]).toBe("/usr/local/libexec/springbud-agent");
+		expect(argv).not.toContain("sudo");
+		expect(env).toEqual({
+			PATH: "/usr/local/bin:/usr/bin:/bin",
+			SPRINGBUD_ACCOUNT_ID: "2",
+			SPRINGBUD_HOME_ROOT: "/agent-home",
+			SPRINGBUD_WORKSPACE_ROOT: "/workspace",
+			SPRINGBUD_CLI_DIR: "/opt/agent-cli",
 		});
+	});
+
+	test("each user gets their own copy of a target's working directory", () => {
+		const l = spec().launch;
+		const a2 = agentAccount(2, l);
+		expect(a2).toEqual({
+			userId: 2,
+			name: "sb-u2",
+			home: "/agent-home/u2",
+			workspace: "/workspace/u2",
+		});
+		expect(userWorkdir("/workspace/claude", a2, l)).toBe(
+			"/workspace/u2/claude",
+		);
+		expect(userWorkdir("/workspace/claude", agentAccount(3, l), l)).toBe(
+			"/workspace/u3/claude",
+		);
+		expect(() => userWorkdir("/srv/claude", a2, l)).toThrow(
+			"not inside /workspace",
+		);
+		expect(() => userWorkdir("/workspace", a2, l)).toThrow();
+		expect(() => userWorkdir("/workspace/../etc", a2, l)).toThrow();
+	});
+});
+
+describe("the launcher (docker/springbud-agent)", () => {
+	const run = (over: Partial<RunSpec>) =>
+		runProcess({
+			cli: "claude",
+			args: ["-p"],
+			workdir: null,
+			stdin: "hello",
+			timeoutMs: 10_000,
+			account,
+			launch,
+			...over,
+		});
+
+	test("claude: the apps placeholder becomes a config file in the user's home", async () => {
+		const workdir = effective(configured("claude"));
+		const token = "sbr_abcDEF123_-xyz";
+		const res = await run({
+			workdir,
+			args: ["-p", "--mcp-config", appsConfigArg("http://127.0.0.1:3311/mcp")],
+			appsToken: token,
+		});
+		expect(res.code).toBe(0);
+		const [c] = calls(workdir);
+		const file = join(account.home, ".springbud", "apps-mcp.json");
+		expect(c?.args).toEqual(["-p", "--mcp-config", file]);
+		expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+			mcpServers: {
+				springbud: {
+					type: "http",
+					url: "http://127.0.0.1:3311/mcp",
+					headers: { Authorization: `Bearer ${token}` },
+				},
+			},
+		});
+		// The token is in neither argv nor the environment; the prompt arrives without it.
+		expect(JSON.stringify(c?.args)).not.toContain(token);
+		expect(JSON.stringify(c?.env)).not.toContain(token);
+		expect(c?.stdin).toBe("hello");
+		assertNoSecrets(c as never);
+		expect(c?.env.HOME).toBe(account.home);
+		expect(c?.env.TZ).toBe("Europe/Stockholm");
+	});
+
+	test("codex: the token is in its environment only", async () => {
+		const workdir = effective(configured("codex"));
+		const token = "sbr_codexToken987";
+		const res = await run({
+			cli: "codex",
+			workdir,
+			args: ["exec", "-"],
+			appsToken: token,
+		});
+		expect(res.code).toBe(0);
+		const [c] = calls(workdir);
+		expect(c?.env.SPRINGBUD_MCP_TOKEN).toBe(token);
+		expect(JSON.stringify(c?.args)).not.toContain(token);
+		expect(c?.stdin).toBe("hello");
+		assertNoSecrets(c as never, ["SPRINGBUD_MCP_TOKEN"]);
+	});
+
+	test("SUDO_* and the launcher's own variables never reach the CLI", async () => {
+		const workdir = effective(configured("claude"));
+		expect((await run({ workdir })).code).toBe(0);
+		const [c] = calls(workdir);
+		for (const k of Object.keys(c?.env ?? {}))
+			expect(k.startsWith("SPRINGBUD_") || k.startsWith("SUDO_")).toBe(false);
+	});
+
+	test("refuses a working directory outside the user's workspace", async () => {
+		for (const workdir of [
+			join(launch.workspaceRoot, "u2", "claude"),
+			join(launch.workspaceRoot, "claude"),
+			join(dir, "elsewhere"),
+			"/tmp",
+		]) {
+			const res = await run({ workdir });
+			expect(res.code).toBe(64);
+			expect(res.stderr).toContain("outside the user's workspace");
+		}
+		expect(existsSync(join(launch.workspaceRoot, "u2"))).toBe(false);
+	});
+
+	test("refuses .. and . in the working directory", async () => {
+		for (const workdir of [
+			join(account.workspace, "x", "..", "..", "u2"),
+			`${account.workspace}/a/../../u2`,
+			`${account.workspace}/./x`,
+		]) {
+			const res = await run({ workdir });
+			expect(res.code).toBe(64);
+		}
+		expect(existsSync(join(launch.workspaceRoot, "u2"))).toBe(false);
+	});
+
+	test("refuses a bad token line, a foreign apps URL and a missing home", async () => {
+		const bad = await run({ appsToken: "not a token; rm -rf /" });
+		expect(bad.code).toBe(64);
+		expect(bad.stderr).toContain("bad token");
+		const other = await run({
+			appsToken: "sbr_x",
+			args: ["--mcp-config", "@springbud-apps:http://evil.example/mcp"],
+		});
+		expect(other.code).toBe(64);
+		expect(other.stderr).toContain("bad apps URL");
+		const noToken = await run({
+			args: ["--mcp-config", appsConfigArg("http://127.0.0.1:3311/mcp")],
+		});
+		expect(noToken.code).toBe(64);
+		const ghost = await run({ account: agentAccount(77, launch) });
+		expect(ghost.code).toBe(64);
+		expect(ghost.stderr).toContain("home is missing");
+	});
+
+	test("refuses a CLI other than claude or codex", async () => {
+		const res = await run({ cli: "sh" as never });
+		expect(res.code).toBe(64);
+	});
+});
+
+describe("run slots", () => {
+	const gate = () => {
+		let open = () => {};
+		const p = new Promise<void>((r) => {
+			open = r;
+		});
+		return { p, open: () => open() };
+	};
+
+	test("one run per user at a time, at most N CLI runs across users", async () => {
+		const slots = new RunSlots(2);
+		const order: string[] = [];
+		const g = { a1: gate(), b: gate(), c: gate() };
+		const job = (name: string, wait: Promise<void>) => async () => {
+			order.push(`start ${name}`);
+			await wait;
+			order.push(`end ${name}`);
+		};
+		const runs = [
+			slots.run(1, true, job("a1", g.a1.p)),
+			slots.run(1, true, job("a2", Promise.resolve())),
+			slots.run(2, true, job("b", g.b.p)),
+			slots.run(3, true, job("c", g.c.p)),
+		];
+		await Bun.sleep(5);
+		// a2 waits for a1 (same user); c waits for a CLI slot.
+		expect(order).toEqual(["start a1", "start b"]);
+		expect(slots.cliRunning).toBe(2);
+		g.b.open();
+		await Bun.sleep(5);
+		expect(order).toContain("start c");
+		expect(order).not.toContain("start a2");
+		g.a1.open();
+		g.c.open();
+		await Promise.all(runs);
+		expect(order.indexOf("start a2")).toBeGreaterThan(order.indexOf("end a1"));
+		expect(slots.cliRunning).toBe(0);
+	});
+
+	test("webhooks take the user's turn but no CLI slot", async () => {
+		const slots = new RunSlots(1);
+		const g = gate();
+		const started: string[] = [];
+		const cli = slots.run(1, true, async () => {
+			started.push("cli");
+			await g.p;
+		});
+		await slots.run(2, false, async () => {
+			started.push("hook");
+		});
+		expect(started).toEqual(["cli", "hook"]);
+		// The same user's webhook waits for that user's CLI run.
+		let mine = false;
+		const own = slots.run(1, false, async () => {
+			mine = true;
+		});
+		await Bun.sleep(5);
+		expect(mine).toBe(false);
+		g.open();
+		await Promise.all([cli, own]);
+		expect(mine).toBe(true);
+	});
+
+	test("a failed run frees its slots", async () => {
+		const slots = new RunSlots(1);
+		await expect(
+			slots.run(1, true, async () => {
+				throw new Error("boom");
+			}),
+		).rejects.toThrow("boom");
+		expect(await slots.run(1, true, async () => "next")).toBe("next");
+		expect(slots.cliRunning).toBe(0);
 	});
 });
 

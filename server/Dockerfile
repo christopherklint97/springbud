@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Springbud server, plus the official agent CLIs (unmodified binaries at pinned versions,
-# checksum-verified). Users sign the CLIs in themselves inside the container; the server only
-# starts them, as a separate user.
+# checksum-verified). Each user signs the CLIs in with their own accounts; the server only starts
+# them, as that user's own Unix account.
 
 FROM oven/bun:1.4 AS deps
 WORKDIR /app
@@ -50,18 +50,24 @@ LABEL org.opencontainers.image.source="https://github.com/christopherklint97/spr
       org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.title="springbud"
 WORKDIR /app
-# Two users: the server runs as "bun"; the agent CLIs run as "agent" (via sudo, which only lets
-# bun switch to agent), so an agent cannot read the server's secrets or database, and the
-# server cannot read the CLIs' sign-in in /agent-home.
+# The server runs as "bun". Each Springbud user's agent CLIs run as that user's own account
+# (sb-u<id>, created at runtime by springbud-account from the uids in the database). sudo lets
+# bun do exactly two things: run springbud-account as root, and run the springbud-agent launcher
+# as a member of springbud-agents. No account can read another's home, the server's secrets or
+# its database, and the server cannot read the agent homes in /agent-home.
 RUN apt-get update && apt-get install -y --no-install-recommends sudo \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --uid 1001 --user-group --home-dir /agent-home --no-create-home --shell /bin/bash agent \
-    && printf '%s\n' 'Defaults:bun !lecture, !syslog' 'bun ALL=(agent) NOPASSWD: ALL' >/etc/sudoers.d/springbud \
+    && groupadd --gid 19999 springbud-agents \
+    && printf '%s\n' \
+       'Defaults:bun !lecture, !syslog, env_reset' \
+       'bun ALL=(root) NOPASSWD: /usr/local/sbin/springbud-account' \
+       'bun ALL=(%springbud-agents) NOPASSWD: /usr/local/libexec/springbud-agent' \
+       >/etc/sudoers.d/springbud \
     && chmod 440 /etc/sudoers.d/springbud \
-    && mkdir -p /data /agent-home /workspace/claude /workspace/codex /config \
+    && visudo -cq \
+    && mkdir -p /data /agent-home /workspace /config \
     && chown bun:bun /data && chmod 700 /data \
-    && chown agent:agent /agent-home /workspace /workspace/claude /workspace/codex \
-    && chmod 700 /agent-home && chmod 755 /workspace /workspace/claude /workspace/codex
+    && chmod 711 /agent-home /workspace
 ENV NODE_ENV=production \
     SPRINGBUD_VERSION=${VERSION} \
     HOST=127.0.0.1 \
@@ -69,16 +75,19 @@ ENV NODE_ENV=production \
     DATA_DIR=/data \
     TARGETS_FILE=/config/targets.yaml \
     AGENT_HOME=/agent-home \
-    AGENT_USER=agent
+    WORKSPACE_DIR=/workspace \
+    AGENT_ISOLATION=accounts
 COPY --from=clis /out/claude /out/codex /opt/agent-cli/
 COPY --chmod=755 docker/agent-cli.sh /usr/local/bin/claude
 COPY --chmod=755 docker/agent-cli.sh /usr/local/bin/codex
+COPY --chmod=755 docker/springbud-agent /usr/local/libexec/springbud-agent
+COPY --chmod=755 docker/springbud-account /usr/local/sbin/springbud-account
 COPY --from=deps /app/node_modules ./node_modules
 COPY --from=web /app/dist/web ./dist/web
 COPY package.json tsconfig.json ./
 COPY migrations ./migrations
 COPY src ./src
-COPY scripts/pair.ts scripts/devices.ts ./scripts/
+COPY scripts/pair.ts scripts/devices.ts scripts/users.ts ./scripts/
 USER bun
 EXPOSE 3310
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

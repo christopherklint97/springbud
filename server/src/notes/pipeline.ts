@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { AppError, type AppGateway } from "../apps/gateway.ts";
+import { AppError, type AppGateway, type UserApps } from "../apps/gateway.ts";
 import { resultText } from "../apps/mcp-client.ts";
 import type { Env, TargetConfig } from "../config.ts";
 import { log } from "../log.ts";
@@ -18,7 +18,13 @@ import {
 	recordConversation,
 	resolveConversation,
 } from "../targets/conversation.ts";
-import { Mutex, type TargetRunner } from "../targets/runner.ts";
+import {
+	type AgentAccount,
+	RunSlots,
+	type TargetRunner,
+} from "../targets/runner.ts";
+import { addCost, today, UserData } from "../users/data.ts";
+import { getUser, type User } from "../users/store.ts";
 import { deleteAudio, sniffAudio } from "./audio.ts";
 import type { NoteEvents } from "./events.ts";
 import type { NoteStatus } from "./states.ts";
@@ -44,6 +50,10 @@ export type PipelineDeps = {
 	notifier: Notifier;
 	/** Connected apps (absent when SECRETS_KEY is not set). */
 	apps?: AppGateway;
+	/** A user's agent account (Unix account, home, workspace). */
+	account: (userId: number) => AgentAccount;
+	/** CLI runs at once across users (default 2); each user runs one at a time. */
+	maxConcurrentRuns?: number;
 	now?: () => number;
 };
 
@@ -62,18 +72,48 @@ function publicError(err: unknown): string {
 /**
  * The note queue: queued → transcribing → routing → (working | needs_approval | done) → done,
  * or failed. Transcription and routing run up to two notes at a time; agent hand-offs run one at
- * a time (`agentLock`), since the CLIs are heavy and share the user's plan limits.
+ * a time per user, and at most MAX_CONCURRENT_RUNS CLI runs at once (`slots`), since the CLIs
+ * are heavy. Every step works with the note owner's data only: their targets, conversations,
+ * connected apps and agent account.
  */
 export class Pipeline {
 	private readonly queue: string[] = [];
 	private active = 0;
 	private readonly inflight = new Set<Promise<unknown>>();
-	private readonly agentLock = new Mutex();
+	readonly slots: RunSlots;
 	private readonly now: () => number;
 	private stopped = false;
 
 	constructor(private readonly d: PipelineDeps) {
 		this.now = d.now ?? Date.now;
+		this.slots = new RunSlots(d.maxConcurrentRuns ?? d.env.MAX_CONCURRENT_RUNS);
+	}
+
+	private owner(note: NoteRow): User {
+		const user = getUser(this.d.db, note.user_id);
+		if (!user) throw new Error("The note's user is gone.");
+		if (user.disabled_at !== null) throw new Error("The user is disabled.");
+		return user;
+	}
+
+	/** The model client for one user's note: adds the reported cost to their day. */
+	private clientFor(userId: number): ModelClient {
+		const { client, db, env } = this.d;
+		const count = (usd: number | undefined) => {
+			if (usd) addCost(db, userId, today(env, this.now()), usd);
+		};
+		return {
+			chat: async (opts) => {
+				const res = await client.chat(opts);
+				count(res.costUsd);
+				return res;
+			},
+			transcribe: (opts) => client.transcribe(opts),
+		};
+	}
+
+	private appsFor(userId: number): UserApps | undefined {
+		return this.d.apps?.enabled ? this.d.apps.forUser(userId) : undefined;
 	}
 
 	/** Restart recovery, then work through what is queued. */
@@ -133,8 +173,9 @@ export class Pipeline {
 
 	private publish(note: NoteRow): void {
 		const view = toView(note);
-		this.d.events.publish(view);
-		void this.d.notifier.notify(view);
+		this.d.events.publish(note.user_id, view);
+		const user = getUser(this.d.db, note.user_id);
+		if (user) void this.d.notifier.notify(view, user);
 	}
 
 	private move(
@@ -175,11 +216,14 @@ export class Pipeline {
 	}
 
 	private async process(id: string): Promise<void> {
-		const { db, env, client } = this.d;
+		const { db, env } = this.d;
 		let note = getNote(db, id);
 		if (note?.status !== "queued") return;
 		const started = this.now();
 		try {
+			const user = this.owner(note);
+			const data = new UserData(db, user);
+			const client = this.clientFor(user.id);
 			let transcript = note.client_transcript?.trim() ?? "";
 			if (!transcript && note.transcript) transcript = note.transcript; // a retry
 			if (!transcript) {
@@ -200,12 +244,18 @@ export class Pipeline {
 					throw new Error("No speech was recognised in the recording.");
 			}
 			note = this.move(id, "routing", { transcript });
+			const targets = data.enabledTargets(this.d.targets);
 			const decision = await route(client, env, {
 				transcript,
 				language: note.language,
-				targets: this.d.targets,
-				requestedTarget: note.requested_target,
-				apps: this.routerApps(),
+				targets,
+				requestedTarget: targets.some((t) => t.id === note?.requested_target)
+					? note.requested_target
+					: null,
+				apps: this.routerApps(
+					user.id,
+					targets.map((t) => t.id),
+				),
 			});
 			log.info("routed", {
 				note: id,
@@ -224,14 +274,17 @@ export class Pipeline {
 		}
 	}
 
-	private routerApps(): RouterApps | undefined {
-		const apps = this.d.apps;
-		if (!apps?.enabled) return undefined;
+	private routerApps(
+		userId: number,
+		targetIds: string[],
+	): RouterApps | undefined {
+		const apps = this.appsFor(userId);
+		if (!apps) return undefined;
 		const tools = apps.routerTools();
 		if (!tools.length) return undefined;
 		return {
 			tools,
-			summary: apps.summary(),
+			summary: apps.summary(targetIds),
 			call: (app, tool, args) => apps.call(app, tool, args),
 			approvalReason: (app, tool, args, transcript) =>
 				apps.approvalReason(app, tool, args, transcript),
@@ -303,8 +356,10 @@ export class Pipeline {
 		note: NoteRow,
 		action: NoteAction,
 	): Promise<void> {
-		const apps = this.d.apps;
-		if (!apps?.enabled) throw new Error("Connected apps are not configured.");
+		this.owner(note);
+		// The note owner's apps, whoever approved it.
+		const apps = this.appsFor(note.user_id);
+		if (!apps) throw new Error("Connected apps are not configured.");
 		const steps: ToolStep[] = [];
 		for (const c of action.calls) {
 			try {
@@ -328,7 +383,7 @@ export class Pipeline {
 		const result = previous + withSteps("", steps);
 		const transcript = note.transcript ?? note.client_transcript ?? "";
 		const summary = await summarize(
-			this.d.client,
+			this.clientFor(note.user_id),
 			this.d.env,
 			result,
 			transcript,
@@ -398,25 +453,37 @@ export class Pipeline {
 		targetId: string,
 		instruction: string,
 	): Promise<void> {
-		const { db, env, client } = this.d;
+		const { db, env } = this.d;
+		const user = this.owner(note);
+		const client = this.clientFor(user.id);
 		const target = this.d.targets.find((t) => t.id === targetId);
 		if (!target)
 			throw new Error(`Target "${targetId}" is no longer configured.`);
+		if (!new UserData(db, user).targetEnabled(target.id))
+			throw new Error(`Target "${targetId}" is turned off.`);
 		const runner = this.d.runnerFor(target);
 		const transcript = note.transcript ?? note.client_transcript ?? "";
-		await this.agentLock.run(async () => {
+		const usesCli = target.kind !== "webhook";
+		await this.slots.run(user.id, usesCli, async () => {
 			const started = this.now();
-			const mode = effectiveMode(db, target);
-			const conversation = resolveConversation(db, target.id, mode, note.id, {
-				now: started,
-				timeZone: env.TIMEZONE,
-				recentWindowMinutes: env.RECENT_WINDOW_MINUTES,
-			});
-			// Agent targets reach the connected apps through the local proxy, with a token for
-			// this run only.
+			const mode = effectiveMode(db, user.id, target);
+			const conversation = resolveConversation(
+				db,
+				user.id,
+				target.id,
+				mode,
+				note.id,
+				{
+					now: started,
+					timeZone: env.TIMEZONE,
+					recentWindowMinutes: env.RECENT_WINDOW_MINUTES,
+				},
+			);
+			// Agent targets reach the note owner's connected apps through the local proxy, with a
+			// token for this run only.
 			const run =
 				target.kind !== "webhook"
-					? (this.d.apps?.openRun({
+					? (this.appsFor(user.id)?.openRun({
 							noteId: note.id,
 							targetId: target.id,
 							transcript,
@@ -436,6 +503,11 @@ export class Pipeline {
 					language: note.language,
 					mode,
 					conversation,
+					user: {
+						id: user.id,
+						name: user.name,
+						account: this.d.account(user.id),
+					},
 					apps: run ? { url: run.url, token: run.token } : null,
 				});
 			} finally {
@@ -443,6 +515,7 @@ export class Pipeline {
 			}
 			recordConversation(
 				db,
+				user.id,
 				target.id,
 				conversation.key,
 				out.sessionRef,

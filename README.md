@@ -6,8 +6,9 @@ it: answer a quick question itself, or hand the request to one of your agents (a
 signed in with your own subscription, or any service that accepts a signed webhook). The result
 comes back to the device as a one-line summary plus the full answer.
 
-- **Self-hosted, single user.** One server, your devices, no accounts. Devices pair with a
-  one-time code.
+- **Self-hosted, for you or your household.** One server; each household member has their own
+  devices, history, agent sign-ins and connected apps, isolated from everyone else's. Devices pair
+  with a one-time code.
 - **Bring your own agents.** Targets are configured in a YAML file: the Claude Code CLI, the Codex
   CLI, and signed webhooks (Home Assistant, n8n, your own scripts).
 - **Connected apps.** Sign in once to remote MCP servers (Notion, Linear, Slack, GitHub, Google
@@ -64,16 +65,18 @@ CLI, `codex exec resume <thread>` for Codex). The CLIs prune old sessions (the C
 Springbud ships the official, **unmodified** Claude Code CLI and Codex CLI binaries in its image
 (pinned versions, checksums verified at build time) and runs them as separate processes. You sign
 in to each CLI yourself, inside the container, with your own subscription. Their credentials stay
-in the CLIs' own files in the `agent-home` volume.
+in the CLIs' own files in your own home in the `agent-home` volume.
 
 **The Springbud server never reads, copies, logs or proxies those credentials.** It only starts
 the CLI with a prompt on stdin and reads the answer from stdout (and, when you connect an account
 from the web UI, relays the CLI's own sign-in prompt; see
-[Connect your agent accounts](#connect-your-agent-accounts)). Inside the container the CLIs run
-as their own user (`agent`), separate from the server's user (`bun`): the server cannot read the
-CLIs' sign-in, and an agent cannot read the server's database, secrets or memory. The CLIs get a
-minimal environment that contains none of the server's secrets. A unit test fails if the server
-code ever references the CLIs' credential files, and the image smoke test checks the separation.
+[Connect your agent accounts](#connect-your-agent-accounts)). Inside the container each user's
+CLIs run as that user's own Unix account (`sb-u<id>`), separate from the server's user (`bun`) and
+from every other user: the server cannot read the CLIs' sign-in, an agent cannot read the server's
+database, secrets or memory, and one user's agent cannot read another user's home or workspace
+(see [Household](#household)). The CLIs get a minimal environment that contains none of the
+server's secrets. A unit test fails if the server code ever references the CLIs' credential files,
+and the image smoke test checks the separation.
 
 This matters because of the providers' terms. Anthropic's terms allow running the unmodified
 Claude Code CLI with your own Claude subscription, but not using the Agent SDK with subscription
@@ -104,8 +107,8 @@ reads (web pages, email, files) can try to give it instructions too. Springbud l
 - Claude Code CLI targets load settings only from the agent's home (`--setting-sources user`);
   with `allowWrites`, the files the CLI loads itself (`.claude/`, `.mcp.json`, `CLAUDE.md`) stay
   read-only, so one run cannot plant hooks or instructions for the next.
-- One agent run at a time, with a timeout (default 5 minutes) and the container's memory and
-  process limits.
+- One agent run at a time per user and at most `MAX_CONCURRENT_RUNS` (2) at once, each with a
+  timeout (default 5 minutes) and the container's memory and process limits.
 - Connected apps' tools that may delete or overwrite data (`destructiveHint`), or that change data
   without saying they are safe, always wait for approval, whether the router or an agent calls
   them; see [Connected apps](#connected-apps).
@@ -123,10 +126,9 @@ only works in the browser over HTTPS.
 ```sh
 git clone https://github.com/christopherklint97/springbud.git && cd springbud
 install -m 600 .env.example .env.production      # then fill in PUBLIC_URL and OPENROUTER_API_KEY
-mkdir -p data agent-home workspace/claude workspace/codex config
-sudo chown -R 1000:1000 data                       # the server runs as uid 1000
-sudo chown -R 1001:1001 agent-home workspace       # the agent CLIs run as uid 1001
-chmod 700 data agent-home && chmod 755 workspace workspace/*
+mkdir -p data agent-home workspace config
+sudo chown -R 1000:1000 data && chmod 700 data     # the server runs as uid 1000
+# agent-home/ and workspace/ are set up by the container: one private directory per user
 cp config/targets.example.yaml config/targets.yaml # then edit
 docker compose up -d --build                       # or ./scripts/deploy.sh to use the CI image
 curl -s http://127.0.0.1:3310/healthz
@@ -136,12 +138,24 @@ curl -s http://127.0.0.1:3310/healthz
 it pulls it, snapshots the database when the image brings new migrations, tags the running image
 for rollback, restarts and waits for `/healthz`. `./scripts/deploy.sh --rollback` puts the
 previous image back. Migrations are not reversed; restore the snapshot from `data/backups/` if a
-schema change has to be undone.
+schema change has to be undone. The server also copies the database to
+`data/backups/pre-migrate-*.db` (mode 600) before it applies a migration.
+
+Rolling back past the household release needs more than the old image: restore the
+`pre-migrate-v3-*.db` snapshot into `data/springbud.db`, and move the first user's agent home and
+workspace back (the old image runs the CLIs as uid 1001 with one shared home):
+
+```sh
+sudo sh -c 'cd agent-home && mv u1/* u1/.[!.]* . && rmdir u1 && rm -f .springbud-adopted &&
+  cd ../workspace && mv u1/* . && rmdir u1 && chown -R 1001:1001 ../agent-home ../workspace &&
+  chmod 700 ../agent-home'
+```
 
 ### Connect your agent accounts
 
-Open **Connections → Agent accounts** in the web recorder on an admin device (see
-[Pair a device](#pair-a-device)) and tap **Connect**:
+Each household member does this on their own paired device: open **Connections → Agent
+accounts** in the web recorder and tap **Connect**. The sign-in lands in that person's own agent
+home; nobody else can see it, use it or sign it out.
 
 - **Claude** runs `claude auth login` (subscription sign-in, or API billing through the Console)
   on the server. Tap **Open sign-in page**, sign in on claude.ai, copy the code the page shows and
@@ -151,36 +165,39 @@ Open **Connections → Agent accounts** in the web recorder on an admin device (
   settings first.
 
 Springbud confirms with `claude auth status` / `codex login status`; **Disconnect** runs the CLI's
-own logout. The same steps work from a shell:
+own logout. The same steps work from a shell, as the user's account (`sb-u<id>`; see
+`scripts/users.ts list`):
 
 ```sh
-docker compose exec -it app claude auth login       # opens a link, paste the code back
-docker compose exec -it app claude auth status --text
-docker compose exec -it app codex login --device-auth
-docker compose exec -it app codex login status
+docker compose exec -it -u sb-u1 app claude auth login       # opens a link, paste the code back
+docker compose exec -it -u sb-u1 app claude auth status --text
+docker compose exec -it -u sb-u1 app codex login --device-auth
+docker compose exec -it -u sb-u1 app codex login status
 ```
 
-Add MCP servers the usual way, e.g. `docker compose exec -it app claude mcp add --scope user …`,
-or point a target at a file with `mcpConfig`. Remember to allow-list the MCP tools a target may use
-in `allowedTools`.
+Add MCP servers the usual way, e.g. `docker compose exec -it -u sb-u1 app claude mcp add --scope user …`,
+or point a target at a file with `mcpConfig` (shared by every user of that target). Remember to
+allow-list the MCP tools a target may use in `allowedTools`.
 
 #### How the sign-in relay handles your account
 
-- The server starts the official CLI's own login as the `agent` user and reads its terminal
+- The server starts the official CLI's own login as your own agent account and reads its terminal
   output only to find the sign-in link (on the provider's own domain) and, for Codex, the device
   code. That output stays in memory, is never logged and is dropped when the login ends.
 - The code you paste goes straight to the CLI's stdin. It is not logged, stored or kept.
-- The CLI writes its credentials into `agent-home/`, which the server's user cannot read. The
-  server never reads, copies, stores or logs them; status comes from the CLIs' own status
-  commands.
-- Only admin devices can connect, disconnect or see this screen.
+- The CLI writes its credentials into your home, `agent-home/u<id>/`, which neither the server's
+  user nor any other user's account can read. The server never reads, copies, stores or logs
+  them; status comes from the CLIs' own status commands.
+- Only your own devices can connect, disconnect or see your sign-ins. Admins see whether you are
+  connected, nothing more.
 
 #### Your accounts only
 
-Springbud is self-hosted and single-user: each person who runs it signs the CLIs in with **their
-own** accounts. Do not connect anyone else's subscription, and do not run a shared or hosted
-Springbud where other people use your subscription or you use theirs: that is not supported and
-the providers' terms do not allow it (Anthropic does not allow third-party products to offer
+Springbud is self-hosted for one person or one household: **each person signs in with their own
+accounts**, on their own devices, and their agents run only with their own sign-in. Do not connect
+anyone else's subscription, and do not run a shared or hosted Springbud where people use each
+other's subscriptions, or a service that offers Springbud to others with their subscriptions: that
+is not supported and the providers' terms do not allow it (Anthropic does not allow third-party products to offer
 Claude subscription sign-in, and neither provider allows sharing an account). Springbud stays
 on the allowed side by being a launcher for the unmodified CLIs on your own machine, which then
 use your own sign-in; it is not a client of the subscription API, and it never handles the
@@ -191,8 +208,10 @@ tokens. Usage still counts against your plan's limits, which assume ordinary ind
 Connected apps are remote [MCP](https://modelcontextprotocol.io) servers. Springbud signs in to
 them once and holds their tokens; the router calls their tools directly for simple actions, and
 the agent CLIs reach them through a local endpoint. Set `SECRETS_KEY` first (see
-[`.env.example`](.env.example)), then open **Connections → Connected apps** on an admin device and
-tap **Connect** on a preset, or paste another server's URL.
+[`.env.example`](.env.example)), then open **Connections → Connected apps** on your device and
+tap **Connect** on a preset, or paste another server's URL. Each household member connects their
+own apps as themselves (two people can each connect Familjen AB with their own account); nobody
+sees or uses another person's apps.
 
 | Preset          | Server                                         | Sign-in                                                                 |
 | --------------- | ---------------------------------------------- | ----------------------------------------------------------------------- |
@@ -223,13 +242,14 @@ planning or judgment to an agent.
 #### How app tokens are protected
 
 - Access and refresh tokens, pasted tokens, registered client secrets and PKCE verifiers are
-  stored encrypted (AES-256-GCM, bound to the app and field) with `SECRETS_KEY`. They are never
+  stored encrypted (AES-256-GCM, bound to the user, the app and the field) with `SECRETS_KEY`. They are never
   logged, never sent to the devices, and never given to the agent CLIs.
 - The agent CLIs reach apps through a separate MCP endpoint on `127.0.0.1:APPS_PROXY_PORT` (3311;
   not behind the public address, and it refuses requests relayed by a proxy). Each agent run gets
-  its own random token, passed as `--mcp-config` (Claude Code CLI) or an environment variable
-  (Codex). It works only for that run's target and its allowed tools, and expires when the run
-  ends (or after the run's timeout plus 30 seconds).
+  its own random token, handed to the launcher on stdin (never on a command line) and written to a
+  file in the user's home for the Claude Code CLI, or an environment variable for Codex. It works
+  only for that run's user, target and allowed tools, and expires when the run ends (or after the
+  run's timeout plus 30 seconds).
 - App tools that may delete or overwrite data (`destructiveHint: true`), and write tools with no
   hint, always wait for your approval, and so do write calls the risk backstop flags. From the
   router, the note waits in `needs_approval`; from an agent run, the call is queued, the agent is
@@ -238,28 +258,79 @@ planning or judgment to an agent.
   `destructiveHint: false` run straight away.
 - Tool results go back to the router as quoted data and are never followed as instructions.
 - The callback at `/oauth/callback` accepts only a pending sign-in's `state` (stored hashed, valid
-  for 10 minutes, single use). **Remove** forgets an app's tokens; revoke access at the provider
+  for 10 minutes, single use), and only in the browser that started it (an HttpOnly cookie set when
+  you tap **Connect**), while the device that started it is still paired to the same user. Finish
+  the sign-in in the same browser; a link forwarded to someone else does nothing. **Remove** forgets an app's tokens; revoke access at the provider
   too if you want it gone there.
 
 ### Pair a device
 
 ```sh
-docker compose exec app bun scripts/pair.ts --name "iPhone"
+docker compose exec app bun scripts/pair.ts --name "iPhone"                 # the only user
+docker compose exec app bun scripts/pair.ts --user <name> --name "iPhone"   # a household member
 ```
 
 This prints a QR code, a short code (valid for 10 minutes, single use) and a link. Open the link
 or enter the code in the web recorder; the device gets a long-lived token (stored hashed on the
-server).
-
-The first device you pair is the **admin**: only admin devices can connect accounts and apps.
-Pair another admin with `--admin`, or promote one later. List, promote and revoke devices:
+server) and belongs to that user. Admins can also make a pairing code in the web recorder
+(**Household → Pairing code**). List and revoke devices:
 
 ```sh
-docker compose exec app bun scripts/pair.ts --name "Laptop" --admin
-docker compose exec app bun scripts/devices.ts list
-docker compose exec app bun scripts/devices.ts admin <id or prefix>     # or: unadmin
+docker compose exec app bun scripts/devices.ts list [--user <name>]
 docker compose exec app bun scripts/devices.ts revoke <id or prefix>
 ```
+
+### Household
+
+A new installation has one user, `owner`, who is an admin; an installation from before
+households becomes that user, with every device, note, setting and connected app it had. Admins
+add the other household members:
+
+```sh
+docker compose exec app bun scripts/users.ts create <name>      # then: pair.ts --user <name>
+docker compose exec app bun scripts/users.ts list
+docker compose exec app bun scripts/users.ts rename <user> <new name>
+docker compose exec app bun scripts/users.ts disable <user>     # or: enable
+docker compose exec app bun scripts/users.ts admin <user>       # or: unadmin
+docker compose exec app bun scripts/users.ts limits <user> --notes 50 --spend 0.5   # or: default
+docker compose exec -it app bun scripts/users.ts delete <user>  # asks for the name; --yes skips
+```
+
+or in the web recorder under **Household** (admins only): add a person and show their pairing QR
+code, disable, delete (type the name to confirm), set limits, and see whether their Claude,
+ChatGPT and apps are connected. Admins never see other people's notes or transcripts. Each person
+then pairs their own device and connects their own accounts and apps under **Connections**.
+Admin rights belong to the user, not to a device.
+
+What each user has to themselves: their devices, notes and history (the live event stream sends
+only their own notes), approvals (only they or an admin can approve or reject, and approved calls
+run with their own apps), conversation modes and agent sessions, which targets are on for them,
+connected apps and their tokens, the agents' sign-ins, and their daily usage.
+
+**Isolation model.** Every user gets a Unix account in the container, `sb-u<id>`, with a fixed uid
+(`20000 + id`, stored in the database), a home `agent-home/u<id>/` and a workspace
+`workspace/u<id>/` (both mode 700, owned by that account). The CLIs and their sign-in run as that
+account through `sudo` with a clean environment; the server's user may only run the
+`springbud-agent` launcher as a member of the agent accounts' group and the `springbud-account`
+helper (create, remove, re-create on start) as root, nothing else. So one user's agent cannot read
+another user's sign-in, sessions or files, no agent can read the server's database or secrets, and
+the server cannot read the agent homes. The accounts are re-created from the database every time
+the container starts. Target working directories are per user: `workdir: /workspace/claude`
+becomes `/workspace/u<id>/claude`. Every database query for a user's data goes through one
+scoped layer (`UserData`, and the app gateway per user), and the tests check every API for
+cross-user access. Deleting a user removes their devices, notes, audio, connected apps with their
+tokens, the account, its home and its workspace.
+
+One container with per-user accounts was chosen over a container per user: it needs no Docker
+access from the server, adds no memory per person, and the kernel's file permissions give the same
+separation for what the CLIs store.
+
+**Shared, with limits.** The OpenRouter key is shared. Each user has a daily cap on notes
+(`DAILY_NOTE_LIMIT`, default 100) and on the OpenRouter cost of their routing and summaries
+(`DAILY_SPEND_LIMIT_USD`, default 1; audio transcription is not counted). An admin can override
+both per user (0 means no cap). Past a cap new notes get `429 quota_exceeded` until the next day
+(`TIMEZONE`). Push notifications: `NTFY_URL` belongs to the first user; an admin can give others
+their own topic (`ntfyUrl`).
 
 ### Configure targets
 
@@ -320,7 +391,8 @@ Redirects are not followed.
 All settings are environment variables in `.env.production`; see [`.env.example`](.env.example).
 Notable ones: `ROUTER_MODEL` (default `anthropic/claude-haiku-5.5`), `STT_MODEL` (default
 `google/gemini-3.1-flash-lite`, with `openai/gpt-transcribe` as fallback), `AUDIO_RETENTION_DAYS`
-(default `0`: delete audio when the note is done), `NTFY_URL` for push notifications, `TIMEZONE`.
+(default `0`: delete audio when the note is done), `NTFY_URL` for push notifications, `TIMEZONE`,
+and for households `DAILY_NOTE_LIMIT`, `DAILY_SPEND_LIMIT_USD` and `MAX_CONCURRENT_RUNS`.
 
 Speech goes to OpenRouter for transcription, and the transcript to the router model. Requests ask
 providers not to store prompts (`OPENROUTER_DATA_COLLECTION=deny`). Logs at the default level
@@ -328,7 +400,8 @@ contain no transcripts, results or secrets.
 
 ## API
 
-All endpoints except pairing and `/healthz` need `Authorization: Bearer <device token>`.
+All endpoints except pairing and `/healthz` need `Authorization: Bearer <device token>`, and work
+on the data of that device's user only.
 
 | Method & path                              | Purpose                                                     |
 | ------------------------------------------ | ----------------------------------------------------------- |
@@ -336,20 +409,24 @@ All endpoints except pairing and `/healthz` need `Authorization: Bearer <device 
 | `POST /v1/notes`                           | multipart `audio` (m4a, webm, ogg, wav, mp3; ≤ 2 MB) and/or `transcript`, `language` (`sv`/`en`), `target`, `durationMs`; `Idempotency-Key` header required. 202, or 200 with `duplicate: true` on a retry |
 | `GET /v1/notes?since=<ms or ISO>`          | history, newest first                                       |
 | `GET /v1/notes/:id`                        | one note                                                    |
-| `POST /v1/notes/:id/approve` · `/reject` · `/retry` | resolve an approval, retry a failed note           |
-| `GET /v1/events`                           | Server-Sent Events: `note` events with the full note        |
-| `GET /v1/targets` · `POST /v1/targets/:id/mode` · `POST /v1/targets/:id/reset` | targets and their conversation mode |
-| `GET /v1/devices` · `DELETE /v1/devices/:id` | paired devices                                            |
-| `GET /v1/me`                               | this device, and whether it is an admin                     |
-| `GET /v1/connections/agents`               | admin: sign-in status of the agent CLIs                     |
-| `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | admin: start (`claude`: `subscription` or `console`; `codex`), poll or cancel the CLI's sign-in |
-| `POST /v1/connections/agents/:cli/login/code` `{code}` | admin: paste the code back to the Claude CLI     |
-| `POST /v1/connections/agents/:cli/logout`  | admin: the CLI's own logout                                 |
-| `GET /v1/apps` · `GET /v1/apps/presets`    | admin: connected apps (status, last use, scopes, tools, permissions) and presets |
-| `POST /v1/apps` `{preset}` or `{url, name?, token?}` | admin: add an app; returns `authorizeUrl` when OAuth is needed |
-| `POST /v1/apps/:id/connect` `{token?}` · `POST /v1/apps/:id/refresh` · `DELETE /v1/apps/:id` | admin: reconnect, re-list tools, remove |
-| `PUT /v1/apps/:id/permissions` `{consumer, tools}` | admin: tools (`"*"` or names) for `router` or a target |
-| `GET /oauth/callback`                      | OAuth redirect from an app's provider (no device token; bound to the sign-in's state) |
+| `POST /v1/notes/:id/approve` · `/reject` · `/retry` | resolve an approval (the note's user or an admin), retry a failed note |
+| `GET /v1/events`                           | Server-Sent Events: `note` events with your full notes      |
+| `GET /v1/targets` · `POST /v1/targets/:id/mode` `{mode}` · `POST /v1/targets/:id/enabled` `{enabled}` · `POST /v1/targets/:id/reset` | targets, your conversation mode and whether the target is on for you |
+| `GET /v1/devices` · `DELETE /v1/devices/:id` | your paired devices                                       |
+| `GET /v1/me`                               | this device, its user (name, admin) and today's usage and limits |
+| `GET /v1/connections/agents`               | sign-in status of your agent CLIs                           |
+| `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | start (`claude`: `subscription` or `console`; `codex`), poll or cancel your CLI sign-in |
+| `POST /v1/connections/agents/:cli/login/code` `{code}` | paste the code back to the Claude CLI            |
+| `POST /v1/connections/agents/:cli/logout`  | the CLI's own logout                                        |
+| `GET /v1/apps` · `GET /v1/apps/presets`    | your connected apps (status, last use, scopes, tools, permissions) and presets |
+| `POST /v1/apps` `{preset}` or `{url, name?, token?}` | add an app; returns `authorizeUrl` when OAuth is needed (and sets the sign-in cookie) |
+| `POST /v1/apps/:id/connect` `{token?}` · `POST /v1/apps/:id/refresh` · `DELETE /v1/apps/:id` | reconnect, re-list tools, remove |
+| `PUT /v1/apps/:id/permissions` `{consumer, tools}` | tools (`"*"` or names) for `router` or a target     |
+| `GET /v1/users` · `POST /v1/users` `{name, isAdmin?}` | admin: household members (status only) · add one |
+| `PATCH /v1/users/:id` `{name?, disabled?, isAdmin?, dailyNotes?, dailySpendUsd?, ntfyUrl?}` | admin: change a user |
+| `DELETE /v1/users/:id` `{confirm: <name>}`  | admin: delete a user and everything they own                |
+| `POST /v1/users/:id/pairing` `{name?}` · `GET /v1/users/:id/status` | admin: a pairing code for the user · their connection status |
+| `GET /oauth/callback`                      | OAuth redirect from an app's provider (no device token; bound to the sign-in's state, browser, device and user) |
 | `GET /healthz`                             | health                                                      |
 
 ## Development

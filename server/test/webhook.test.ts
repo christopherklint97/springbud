@@ -9,6 +9,17 @@ import { WEBHOOK } from "./helpers.ts";
 const SECRET = "test-secret-123";
 const NOW = 1_766_232_000;
 
+const USER = {
+	id: 1,
+	name: "owner",
+	account: {
+		userId: 1,
+		name: "sb-u1",
+		home: "/agent-home/u1",
+		workspace: "/workspace/u1",
+	},
+};
+
 describe("webhook HMAC", () => {
 	test("sign and verify", () => {
 		const body = '{"a":1}';
@@ -52,6 +63,7 @@ describe("webhook HMAC", () => {
 			language: "sv",
 			mode: "new",
 			conversation: { key: "new:n1", sessionRef: null },
+			user: USER,
 		});
 		expect(out).toEqual({ output: "Lights on.", sessionRef: null });
 		const r = seen as unknown as Request;
@@ -60,7 +72,10 @@ describe("webhook HMAC", () => {
 			type: "springbud.note",
 			noteId: "n1",
 			target: "home",
+			user: { id: 1, name: "owner" },
 		});
+		// Nothing about the agent account goes to a webhook.
+		expect(body).not.toContain("sb-u1");
 		expect(r.headers.get("x-springbud-timestamp")).toBe(String(NOW));
 		expect(
 			verifyWebhook(
@@ -85,6 +100,7 @@ describe("webhook HMAC", () => {
 			language: null,
 			mode: "new" as const,
 			conversation: { key: "k", sessionRef: null },
+			user: USER,
 		};
 		await expect(
 			new WebhookRunner(WEBHOOK as never, {

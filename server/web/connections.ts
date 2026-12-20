@@ -1,4 +1,4 @@
-// The "Connections" screen (admin devices only): sign the agent CLIs in with the user's own
+// The "Connections" screen (each user their own): sign the agent CLIs in with the user's own
 // accounts. The server runs each CLI's own sign-in and relays its link and code prompt here.
 import type { Strings } from "./i18n.ts";
 

@@ -1,0 +1,93 @@
+#!/bin/sh
+# springbud-agent: starts an agent CLI (the unmodified `claude` or `codex` binary) for one
+# Springbud user. Installed root-owned; the server runs it through sudo as the user's own Unix
+# account (sb-u<id>), which is the only thing sudo lets it do as that account:
+#
+#   sudo -n -u sb-u<id> -- springbud-agent <claude|codex> <timeout-s> <time zone> <workdir|-> [args…]
+#
+# stdin: one line with the run's connected-apps token (empty when there is none), then whatever
+# the CLI reads (the prompt, or a pasted sign-in code). The token never goes on a command line,
+# where every account could read it in /proc: Codex gets it in its environment, the Claude Code
+# CLI in an MCP config file in the user's own home (an argument "@springbud-apps:<url>" is
+# replaced by that file's path).
+#
+# The CLI runs in HOME=/agent-home/u<id> with a minimal environment, in a working directory
+# inside /workspace/u<id> (created on demand), under `timeout`.
+set -eu
+umask 077
+
+die() {
+	echo "springbud-agent: $*" >&2
+	exit 64
+}
+
+[ $# -ge 4 ] || die "usage: springbud-agent <claude|codex> <timeout-s> <time zone> <workdir|-> [args…]"
+cli=$1 secs=$2 tz=$3 dir=$4
+shift 4
+case $cli in claude | codex) ;; *) die "unknown CLI" ;; esac
+case $secs in '' | *[!0-9]*) die "bad timeout" ;; esac
+case $tz in '' | *[!A-Za-z0-9_/+-]*) die "bad time zone" ;; esac
+
+home_root=/agent-home
+ws_root=/workspace
+cli_dir=/opt/agent-cli
+if [ -z "${SUDO_USER:-}" ] && [ -n "${SPRINGBUD_ACCOUNT_ID:-}" ]; then
+	# Started without sudo (AGENT_ISOLATION=none: development and tests). It runs with the
+	# caller's own permissions, so the overrides cannot widen anything.
+	id=$SPRINGBUD_ACCOUNT_ID
+	home_root=${SPRINGBUD_HOME_ROOT:-$home_root}
+	ws_root=${SPRINGBUD_WORKSPACE_ROOT:-$ws_root}
+	cli_dir=${SPRINGBUD_CLI_DIR:-$cli_dir}
+else
+	me=$(id -un)
+	case $me in sb-u*) id=${me#sb-u} ;; *) die "not a Springbud user account" ;; esac
+fi
+case $id in '' | 0* | *[!0-9]*) die "bad account" ;; esac
+
+home=$home_root/u$id
+ws=$ws_root/u$id
+[ -d "$home" ] || die "the user's agent home is missing"
+if [ "$dir" = - ]; then
+	dir=$home
+else
+	case $dir in "$ws"/*) ;; *) die "the working directory is outside the user's workspace" ;; esac
+	case /$dir/ in */../* | */./*) die "bad working directory" ;; esac
+	mkdir -p -- "$dir"
+fi
+cd -- "$dir"
+
+IFS= read -r token || token=""
+case $token in *[!A-Za-z0-9_-]*) die "bad token" ;; esac
+case $token in '' | sbr_*) ;; *) die "bad token" ;; esac
+
+# Replace the apps placeholder with a config file only this account can read. One run per user
+# at a time, so one file per user; the token in it stops working when the run ends.
+for a do
+	shift
+	case $a in
+	@springbud-apps:*)
+		url=${a#@springbud-apps:}
+		port=${url#http://127.0.0.1:}
+		port=${port%/mcp}
+		case $port in '' | *[!0-9]*) die "bad apps URL" ;; esac
+		[ "$url" = "http://127.0.0.1:$port/mcp" ] || die "bad apps URL"
+		[ -n "$token" ] || die "apps placeholder without a token"
+		mkdir -p -- "$home/.springbud"
+		a=$home/.springbud/apps-mcp.json
+		printf '{"mcpServers":{"springbud":{"type":"http","url":"%s","headers":{"Authorization":"Bearer %s"}}}}\n' \
+			"$url" "$token" >"$a"
+		;;
+	esac
+	set -- "$@" "$a"
+done
+
+export HOME="$home" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TZ="$tz" TERM=dumb NO_COLOR=1 \
+	DISABLE_AUTOUPDATER=1
+if [ "$cli" = codex ] && [ -n "$token" ]; then
+	export SPRINGBUD_MCP_TOKEN="$token"
+fi
+unset token
+# `env -u` only names variables, so no value appears on a command line.
+exec env -u MAIL -u OLDPWD -u SUDO_COMMAND -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_HOME \
+	-u SPRINGBUD_ACCOUNT_ID -u SPRINGBUD_HOME_ROOT -u SPRINGBUD_WORKSPACE_ROOT -u SPRINGBUD_CLI_DIR \
+	timeout -k 5 "$secs" "$cli_dir/$cli" "$@"
