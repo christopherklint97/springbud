@@ -20,9 +20,8 @@ final class RecordingActivityController {
         model.onRecordingEvent = { [weak self] event, _ in self?.recordingEvent(event) }
         model.onClipStatus = { [weak self] id, status, note in self?.clipStatus(id, status, note) }
         // Activities left over from a previous run (the app was killed) are stale.
-        for old in Activity<RecordingActivityAttributes>.activities {
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
-        }
+        let stale = Activity<RecordingActivityAttributes>.activities.map(\.id)
+        Task.detached { for id in stale { await Self.end(id: id, nil, policy: .immediate) } }
     }
 
     private func recordingEvent(_ event: Recorder.Event) {
@@ -70,7 +69,8 @@ final class RecordingActivityController {
         guard let activity else { return }
         state = RecordingActivityAttributes.ContentState(phase: phase, startedAt: startedAt, summary: summary)
         let content = ActivityContent(state: state, staleDate: Date().addingTimeInterval(30 * 60))
-        Task { await activity.update(content) }
+        let id = activity.id
+        Task.detached { await Self.update(id: id, content) }
     }
 
     private func end(after seconds: TimeInterval) {
@@ -79,6 +79,22 @@ final class RecordingActivityController {
         clipID = nil
         let policy: ActivityUIDismissalPolicy = seconds <= 0 ? .immediate : .after(Date().addingTimeInterval(seconds))
         let content = ActivityContent(state: state, staleDate: nil)
-        Task { await activity.end(content, dismissalPolicy: policy) }
+        let id = activity.id
+        Task.detached { await Self.end(id: id, content, policy: policy) }
+    }
+
+    // Activity isn't Sendable: the async calls look it up again off the main actor.
+    private typealias Content = ActivityContent<RecordingActivityAttributes.ContentState>
+
+    private nonisolated static func update(id: String, _ content: Content) async {
+        for activity in Activity<RecordingActivityAttributes>.activities where activity.id == id {
+            await activity.update(content)
+        }
+    }
+
+    private nonisolated static func end(id: String, _ content: Content?, policy: ActivityUIDismissalPolicy) async {
+        for activity in Activity<RecordingActivityAttributes>.activities where activity.id == id {
+            await activity.end(content, dismissalPolicy: policy)
+        }
     }
 }
