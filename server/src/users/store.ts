@@ -15,6 +15,8 @@ export type User = {
 	daily_note_limit: number | null;
 	daily_spend_limit_usd: number | null;
 	ntfy_url: string | null;
+	/** The address the user signs in with (normalised), or null. */
+	email: string | null;
 };
 
 /** Uids of the agent accounts: UID_BASE + user id, inside the range springbud-account accepts. */
@@ -65,7 +67,7 @@ export function findUser(db: Database, ref: string): User | null {
 export function createUser(
 	db: Database,
 	name: string,
-	opts: { admin?: boolean; now?: number } = {},
+	opts: { admin?: boolean; now?: number; email?: string } = {},
 ): User {
 	if (!validUserName(name))
 		throw new UserError(
@@ -87,8 +89,15 @@ export function createUser(
 		const id = Math.max(seq, max) + 1;
 		if (id > MAX_USER_ID) throw new UserError("No more user ids left.", 409);
 		db.query(
-			"INSERT INTO users (id, name, is_admin, unix_uid, created_at) VALUES (?, ?, ?, ?, ?)",
-		).run(id, name, opts.admin ? 1 : 0, UID_BASE + id, opts.now ?? Date.now());
+			"INSERT INTO users (id, name, is_admin, unix_uid, created_at, email) VALUES (?, ?, ?, ?, ?, ?)",
+		).run(
+			id,
+			name,
+			opts.admin ? 1 : 0,
+			UID_BASE + id,
+			opts.now ?? Date.now(),
+			opts.email ?? null,
+		);
 		return getUser(db, id) as User;
 	})();
 }
@@ -323,8 +332,12 @@ export function deleteUserRows(
 			"user_settings",
 			"usage_daily",
 			"mcp_overrides",
+			"email_codes",
 		])
 			db.query(`DELETE FROM ${table} WHERE user_id = ?`).run(id);
+		// Their invite goes too: a deleted person does not get back in with it.
+		if (user.email)
+			db.query("DELETE FROM invites WHERE email = ?").run(user.email);
 		db.query("DELETE FROM users WHERE id = ?").run(id);
 		return { user, audio };
 	})();
@@ -345,5 +358,6 @@ export function userView(u: User) {
 			dailySpendUsd: u.daily_spend_limit_usd,
 		},
 		ntfy: u.ntfy_url !== null,
+		email: u.email,
 	};
 }

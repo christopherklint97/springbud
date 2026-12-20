@@ -13,7 +13,28 @@ import {
 	type ReturnMode,
 } from "../apps/gateway.ts";
 import {
+	addInvite,
+	approveAccessRequest,
+	consumeEmailCode,
+	createEmailCode,
+	denyAccessRequest,
+	EmailError,
+	emailKey,
+	isInvited,
+	listAccessRequests,
+	listInvites,
+	nameFromEmail,
+	normalizeEmail,
+	parseEmail,
+	recordAccessRequest,
+	removeInvite,
+	setUserEmail,
+	userIdByEmail,
+	validEmail,
+} from "../auth/email.ts";
+import {
 	authenticate,
+	createDevice,
 	createPairingCode,
 	redeemPairingCode,
 	type Session,
@@ -30,11 +51,13 @@ import {
 	type AgentConnections,
 	type AgentProvider,
 } from "../connections/agents.ts";
+import { codeMail, type Mailer, sendInBackground } from "../email/mailer.ts";
 import { log } from "../log.ts";
 import { deleteAudio, saveAudio, sniffAudio } from "../notes/audio.ts";
 import type { NoteEvents } from "../notes/events.ts";
 import type { Pipeline } from "../notes/pipeline.ts";
 import { getNote, TransitionError, toView } from "../notes/store.ts";
+import type { Notifier } from "../notify/index.ts";
 import { targetView } from "../targets/index.ts";
 import {
 	MAX_OVERRIDE_BYTES,
@@ -86,6 +109,10 @@ export type AppDeps = {
 	apps?: AppGateway;
 	/** SECRETS_KEY: seals each user's own MCP servers. */
 	box?: SecretBox | null;
+	/** Sends sign-in codes; null or absent: email sign-in is off. */
+	mailer?: Mailer | null;
+	/** Pushes to admins (a new access request). */
+	notifier?: Notifier;
 	now?: () => number;
 };
 
@@ -165,6 +192,14 @@ export function createApp(d: AppDeps) {
 	const authFailures = new RateLimiter(20, 15 * 60_000);
 	// New devices minted by a paired device (a watch through its phone), per user.
 	const companionLimiter = new RateLimiter(10, 60 * 60_000);
+	// Email sign-in: codes asked for per IP, per address and in total; wrong codes per IP; codes
+	// to confirm a new address per user; admin pushes about new access requests.
+	const emailIpLimiter = new RateLimiter(10, 15 * 60_000);
+	const emailAddressLimiter = new RateLimiter(5, 60 * 60_000);
+	const emailGlobal = new RateLimiter(200, 60 * 60_000);
+	const codeFailures = new RateLimiter(20, 15 * 60_000);
+	const verifyLimiter = new RateLimiter(5, 60 * 60_000);
+	const requestAlerts = new RateLimiter(10, 60 * 60_000);
 
 	// Static files of the web recorder: an allowlist read once, so no path ever reaches the disk.
 	const webFiles = new Map<string, string>();
@@ -841,6 +876,268 @@ export function createApp(d: AppDeps) {
 		);
 	}
 
+	function signInLang(v: unknown): "sv" | "en" {
+		return v === "sv" ? "sv" : "en";
+	}
+
+	const rateLimited = (message: string, retryAfter: number) =>
+		problem(429, "rate_limited", message, {
+			"Retry-After": String(Math.max(retryAfter, 60)),
+		});
+
+	/** Admins are told (on their own push channel) that someone asked for access. */
+	function alertAdmins(): void {
+		if (!d.notifier || !requestAlerts.hit("request", now())) return;
+		const admins = listUsers(d.db).filter(
+			(u) => u.is_admin === 1 && u.disabled_at === null,
+		);
+		void d.notifier.alert(
+			{
+				title: "Springbud: access request",
+				message:
+					"Someone asked for access. Open Household in Springbud to approve or deny.",
+				path: "/#household",
+			},
+			admins,
+		);
+	}
+
+	/**
+	 * POST /v1/signin/email: the first step of signing in by email. The answer is the same for an
+	 * invited, a registered, a waiting and an unknown address, and does not wait for the email:
+	 * an invited or registered (active) address gets a code; any other becomes an access request
+	 * for the admins. Rate limits count every call the same way, whatever the address.
+	 */
+	async function signInStart(ctx: Ctx): Promise<Response> {
+		const mailer = d.mailer;
+		if (!mailer)
+			return problem(
+				503,
+				"unavailable",
+				"Email sign-in is not set up on this server. Use a pairing code.",
+			);
+		const body = await readJson(ctx.req);
+		const email = normalizeEmail(body.email);
+		const ipKey = `email-ip:${ctx.ip}`;
+		if (!emailIpLimiter.allowed(ipKey, now()))
+			return rateLimited(
+				"Too many attempts. Try again later.",
+				emailIpLimiter.retryAfterSeconds(ipKey, now()),
+			);
+		emailIpLimiter.hit(ipKey, now());
+		if (!validEmail(email))
+			return problem(400, "bad_email", "Enter a valid email address.");
+		const addrKey = `email:${emailKey(email)}`;
+		if (
+			!emailAddressLimiter.allowed(addrKey, now()) ||
+			!emailGlobal.allowed("email", now())
+		)
+			return rateLimited(
+				"Too many attempts. Try again later.",
+				emailAddressLimiter.retryAfterSeconds(addrKey, now()),
+			);
+		emailAddressLimiter.hit(addrKey, now());
+		emailGlobal.hit("email", now());
+
+		const lang = signInLang(body.lang);
+		const userId = userIdByEmail(d.db, email);
+		const active =
+			userId !== null && getUser(d.db, userId)?.disabled_at === null;
+		let outcome: string;
+		if (active || (userId === null && isInvited(d.db, email))) {
+			const code = createEmailCode(d.db, email, "signin", null, now());
+			sendInBackground(
+				mailer,
+				codeMail(email, code, lang, "signin", d.env.PUBLIC_URL),
+			);
+			outcome = "code";
+		} else if (userId === null) {
+			const r = recordAccessRequest(d.db, email, now());
+			if (r === "new") alertAdmins();
+			outcome = `request-${r}`;
+		} else outcome = "disabled";
+		log.info("email sign-in requested", { ip: ctx.ip, outcome });
+		return json({ status: "sent" }, 202);
+	}
+
+	/**
+	 * POST /v1/signin/verify: the emailed code for a device token, like POST /v1/pair. The first
+	 * sign-in of an invited address creates its user (and agent account) the same way "Add person"
+	 * does. Every failure has the same answer.
+	 */
+	async function signInVerify(ctx: Ctx): Promise<Response> {
+		if (!d.mailer)
+			return problem(503, "unavailable", "Email sign-in is not set up.");
+		const ipKey = `code:${ctx.ip}`;
+		if (!codeFailures.allowed(ipKey, now()))
+			return rateLimited(
+				"Too many wrong codes. Try again later.",
+				codeFailures.retryAfterSeconds(ipKey, now()),
+			);
+		const body = await readJson(ctx.req);
+		const email = normalizeEmail(body.email);
+		const fail = () => {
+			codeFailures.hit(ipKey, now());
+			log.warn("email sign-in failed", { ip: ctx.ip });
+			return problem(
+				400,
+				"invalid_code",
+				"The code is wrong or expired. Ask for a new one.",
+			);
+		};
+		if (
+			!validEmail(email) ||
+			!consumeEmailCode(d.db, email, "signin", body.code, null, now())
+		)
+			return fail();
+		const existing = userIdByEmail(d.db, email);
+		let user = existing === null ? null : getUser(d.db, existing);
+		let created = false;
+		if (user) {
+			if (user.disabled_at !== null) return fail();
+		} else {
+			// Still invited? An admin may have removed the address since the code was sent.
+			if (!isInvited(d.db, email)) return fail();
+			user = await addUser(d.db, d.accounts, nameFromEmail(d.db, email), {
+				email,
+				now: now(),
+			});
+			created = true;
+		}
+		const name =
+			typeof body.name === "string" && body.name.trim() ? body.name : "Browser";
+		const { token, device } = createDevice(d.db, user.id, name, now());
+		log.info("signed in by email", {
+			device: device.id,
+			user: user.id,
+			created,
+		});
+		return json(
+			{
+				token,
+				device: { id: device.id, name: device.name },
+				user: { id: user.id, name: user.name },
+				isAdmin: user.is_admin === 1,
+				created,
+			},
+			201,
+		);
+	}
+
+	/** /v1/me/email: the user's own sign-in address, confirmed with a code sent to it. */
+	async function meEmail(ctx: Ctx, session: Session): Promise<Response> {
+		const { req, url } = ctx;
+		const { user } = session;
+		if (req.method === "DELETE" && url.pathname === "/v1/me/email") {
+			setUserEmail(d.db, user.id, null);
+			log.info("sign-in email removed", { user: user.id });
+			return json({ email: null });
+		}
+		if (req.method !== "POST")
+			return problem(405, "method_not_allowed", "Method not allowed.");
+		const body = await readJson(req);
+		const key = `verify:${user.id}`;
+		try {
+			const email = parseEmail(body.email);
+			if (url.pathname === "/v1/me/email") {
+				const mailer = d.mailer;
+				if (!mailer) return problem(503, "unavailable", "Email is not set up.");
+				if (!verifyLimiter.hit(key, now()))
+					return rateLimited(
+						"Too many codes. Try again later.",
+						verifyLimiter.retryAfterSeconds(key, now()),
+					);
+				// An address another user signs in with gets no code (the answer is the same).
+				const owner = userIdByEmail(d.db, email);
+				if (owner === null || owner === user.id) {
+					const code = createEmailCode(d.db, email, "verify", user.id, now());
+					sendInBackground(
+						mailer,
+						codeMail(
+							email,
+							code,
+							signInLang(body.lang),
+							"verify",
+							d.env.PUBLIC_URL,
+						),
+					);
+				}
+				return json({ status: "sent" }, 202);
+			}
+			// /v1/me/email/verify
+			if (
+				!codeFailures.allowed(`code:${ctx.ip}`, now()) ||
+				!consumeEmailCode(d.db, email, "verify", body.code, user.id, now())
+			) {
+				codeFailures.hit(`code:${ctx.ip}`, now());
+				return problem(
+					400,
+					"invalid_code",
+					"The code is wrong or expired. Ask for a new one.",
+				);
+			}
+			setUserEmail(d.db, user.id, email);
+			log.info("sign-in email set", { user: user.id });
+			return json({ email });
+		} catch (err) {
+			if (err instanceof EmailError)
+				return problem(err.status, "bad_email", err.message);
+			throw err;
+		}
+	}
+
+	/** /v1/invites…: the invite list and access requests. Admin only. */
+	async function inviteRoutes(
+		ctx: Ctx,
+		session: Session,
+	): Promise<Response | null> {
+		const { req, url } = ctx;
+		const path = url.pathname;
+		if (path !== "/v1/invites" && !path.startsWith("/v1/invites/")) return null;
+		if (!isAdmin(session)) return forbidden();
+		const by = session.user.id;
+		const list = () =>
+			json({
+				invites: listInvites(d.db),
+				requests: listAccessRequests(d.db),
+				email: Boolean(d.mailer),
+			});
+		if (path === "/v1/invites" && req.method === "GET") return list();
+		if (req.method !== "POST")
+			return problem(405, "method_not_allowed", "Method not allowed.");
+		const body = await readJson(req);
+		try {
+			switch (path) {
+				case "/v1/invites": {
+					const { added } = addInvite(d.db, body.email, by, now());
+					log.info("invite added", { by, added });
+					return list();
+				}
+				case "/v1/invites/remove":
+					if (!removeInvite(d.db, body.email))
+						return problem(404, "not_found", "Not on the invite list.");
+					log.info("invite removed", { by });
+					return list();
+				case "/v1/invites/approve":
+					if (!approveAccessRequest(d.db, body.email, by, now()))
+						return problem(404, "not_found", "No such request.");
+					log.info("access request approved", { by });
+					return list();
+				case "/v1/invites/deny":
+					if (!denyAccessRequest(d.db, body.email, now()))
+						return problem(404, "not_found", "No such request.");
+					log.info("access request denied", { by });
+					return list();
+				default:
+					return problem(404, "not_found", "No such endpoint.");
+			}
+		} catch (err) {
+			if (err instanceof EmailError)
+				return problem(err.status, "bad_email", err.message);
+			throw err;
+		}
+	}
+
 	/**
 	 * A new device for the caller's own user: an Apple Watch gets its token through its paired
 	 * iPhone instead of a pairing code. Answers like POST /v1/pair.
@@ -1133,6 +1430,12 @@ export function createApp(d: AppDeps) {
 
 		if (path === "/healthz") return json({ ok: true, version: d.version });
 		if (path === "/v1/pair" && method === "POST") return pair(ctx);
+		if (path === "/v1/signin" && method === "GET")
+			return json({ email: Boolean(d.mailer) });
+		if (path === "/v1/signin/email" && method === "POST")
+			return signInStart(ctx);
+		if (path === "/v1/signin/verify" && method === "POST")
+			return signInVerify(ctx);
 		if (path === "/oauth/callback" && method === "GET")
 			return oauthCallback(ctx);
 		if (path === "/oauth/confirm" && method === "POST")
@@ -1172,7 +1475,12 @@ export function createApp(d: AppDeps) {
 					},
 					// The user's own push topic (theirs to see and change).
 					ntfyUrl: user.ntfy_url,
+					// The address they sign in with, and whether this server sends codes.
+					email: user.email,
+					emailSignIn: Boolean(d.mailer),
 				});
+			if (path === "/v1/me/email" || path === "/v1/me/email/verify")
+				return meEmail(ctx, session);
 			if (path === "/v1/me" && method === "PATCH") {
 				const body = await readJson(ctx.req);
 				if (
@@ -1209,6 +1517,8 @@ export function createApp(d: AppDeps) {
 			}
 			const userRes = await userRoutes(ctx, session);
 			if (userRes) return userRes;
+			const inviteRes = await inviteRoutes(ctx, session);
+			if (inviteRes) return inviteRes;
 			const agentRes = await agentRoutes(ctx, session);
 			if (agentRes) return agentRes;
 			const appRes = await appRoutes(ctx, session);

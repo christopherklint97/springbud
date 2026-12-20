@@ -11,7 +11,7 @@ export async function addUser(
 	db: Database,
 	accounts: UnixAccounts,
 	name: string,
-	opts: { admin?: boolean; now?: number } = {},
+	opts: { admin?: boolean; now?: number; email?: string } = {},
 ): Promise<User> {
 	const user = createUser(db, name, opts);
 	try {

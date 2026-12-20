@@ -6,6 +6,7 @@ import {
 	recorderSupported,
 	VoiceRecorder,
 } from "./recorder.ts";
+import { signInView } from "./signin.ts";
 import { loadUsers, renderUsers } from "./users.ts";
 
 type Note = {
@@ -51,6 +52,9 @@ const state = {
 	isAdmin: false,
 	me: null as Me | null,
 	ntfyUrl: null as string | null,
+	/** The user's own sign-in address, and whether the server sends codes. */
+	email: null as string | null,
+	emailSignIn: false,
 	openConnections: false,
 	openUsers: false,
 };
@@ -445,6 +449,118 @@ function notificationsView(): HTMLElement {
 	);
 }
 
+/** The user's own sign-in address: confirmed with a code sent to it. */
+function emailView(): HTMLElement {
+	const box = h("div", { class: "target", id: "email-settings" });
+	let pending: string | null = null;
+	const draw = (status = "") => {
+		const input = h("input", {
+			id: "my-email",
+			type: "email",
+			autocomplete: "email",
+			inputmode: "email",
+			autocapitalize: "off",
+			spellcheck: "false",
+			maxlength: "254",
+			value: pending ?? state.email ?? "",
+		});
+		const code = h("input", {
+			id: "my-email-code",
+			autocomplete: "one-time-code",
+			inputmode: "numeric",
+			maxlength: "6",
+			placeholder: "123456",
+		});
+		const post = (path: string, body: unknown) =>
+			api<{ email?: string | null }>(path, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		box.replaceChildren(
+			h("strong", {}, t.emailTitle),
+			h("p", { class: "muted" }, t.emailHelp),
+			h(
+				"p",
+				{ id: "my-email-current" },
+				state.email ? `${t.emailCurrent} ${state.email}` : t.emailNone,
+			),
+			h("label", { for: "my-email" }, t.emailLabel),
+			input,
+			h(
+				"button",
+				{
+					type: "button",
+					id: "my-email-send",
+					onclick: async () => {
+						pending = input.value.trim();
+						try {
+							await post("/v1/me/email", { email: pending, lang: state.lang });
+							draw(t.emailCodeSent);
+						} catch (err) {
+							pending = null;
+							draw((err as Error).message);
+						}
+					},
+				},
+				t.emailSendCode,
+			),
+			pending
+				? h(
+						"div",
+						{},
+						h("label", { for: "my-email-code" }, t.signinCode),
+						code,
+						h(
+							"button",
+							{
+								type: "button",
+								class: "primary",
+								id: "my-email-confirm",
+								onclick: async () => {
+									try {
+										const res = await post("/v1/me/email/verify", {
+											email: pending,
+											code: code.value.trim(),
+										});
+										state.email = res.email ?? null;
+										pending = null;
+										draw(t.emailSaved);
+									} catch (err) {
+										draw((err as Error).message);
+									}
+								},
+							},
+							t.emailConfirm,
+						),
+					)
+				: "",
+			state.email && !pending
+				? h(
+						"button",
+						{
+							type: "button",
+							class: "danger-inline",
+							onclick: async () => {
+								try {
+									await api("/v1/me/email", { method: "DELETE" });
+									state.email = null;
+									draw(t.emailRemoved);
+								} catch (err) {
+									draw((err as Error).message);
+								}
+							},
+						},
+						t.emailRemove,
+					)
+				: "",
+			h("p", { class: "muted", "aria-live": "polite" }, status),
+		);
+	};
+	draw();
+	return box;
+}
+
 /** A Claude Code target's MCP servers of the user's own, as JSON (loaded when opened). */
 function mcpEditor(target: Target): HTMLElement {
 	type Mcp = { hasDefault: boolean; override: unknown };
@@ -777,6 +893,7 @@ function mainView(): HTMLElement {
 			h("summary", {}, t.settings),
 			h("div", { id: "targets" }),
 			notificationsView(),
+			state.emailSignIn && emailView(),
 			h(
 				"button",
 				{
@@ -807,7 +924,20 @@ function render(): void {
 	const main = $("#main");
 	if (!state.token) {
 		streamAbort?.abort();
-		main.replaceChildren(pairView());
+		main.replaceChildren(
+			signInView(ui, {
+				lang: () => state.lang,
+				deviceName: guessDeviceName,
+				pairView,
+				onToken: (token) => {
+					localStorage.setItem(TOKEN_KEY, token);
+					state.token = token;
+					history.replaceState(null, "", "/");
+					void start();
+				},
+				rerender: render,
+			}),
+		);
 		return;
 	}
 	main.replaceChildren(mainView());
@@ -829,6 +959,8 @@ async function boot(): Promise<void> {
 		// A pairing link opened on an already paired browser: keep the current pairing.
 		history.replaceState(null, "", "/");
 	}
+	// From an admin's push about an access request.
+	if (location.hash === "#household") state.openUsers = true;
 	const focusNote = new URLSearchParams(location.hash.slice(1)).get("note");
 	if (focusNote) state.currentId = focusNote;
 	await start();
@@ -842,11 +974,16 @@ async function start(): Promise<void> {
 			user?: Me;
 			isAdmin?: boolean;
 			ntfyUrl?: string | null;
+			email?: string | null;
+			emailSignIn?: boolean;
 		}>("/v1/me");
 		state.me = me.user ?? null;
 		state.ntfyUrl = me.ntfyUrl ?? null;
+		state.email = me.email ?? null;
+		state.emailSignIn = me.emailSignIn === true;
 		state.isAdmin = Boolean(me.user?.isAdmin ?? me.isAdmin);
 		render();
+		if (state.openUsers && state.isAdmin) void loadUsers(ui, state.me?.id ?? 0);
 		// Back from an app's sign-in page, or one still running in another window: show the result
 		// (or the wait) on the connections screen.
 		if (oauthResult(ui) || pendingFlow()) {

@@ -17,6 +17,7 @@ import {
 } from "../src/config.ts";
 import type { AgentConnections } from "../src/connections/agents.ts";
 import { openDb } from "../src/db.ts";
+import { type Mailer, MemoryMailer } from "../src/email/mailer.ts";
 import { createApp } from "../src/http/app.ts";
 import { setLogLevel } from "../src/log.ts";
 import { NoteEvents } from "../src/notes/events.ts";
@@ -149,6 +150,8 @@ export type Harness = {
 	accounts: UnixAccounts;
 	agents?: AgentConnections;
 	apps?: AppGateway;
+	/** Sent email (sign-in codes). */
+	mailer: MemoryMailer;
 };
 
 export function harness(
@@ -159,6 +162,9 @@ export function harness(
 		apps?: (h: { db: Database; clock: { now: number } }) => AppGateway;
 		/** SECRETS_KEY for the users' own MCP servers. */
 		box?: SecretBox | null;
+		/** null: email sign-in off. Default: a MemoryMailer. */
+		mailer?: Mailer | null;
+		notifier?: Notifier;
 	} = {},
 ): Harness {
 	const env = testEnv(opts.env);
@@ -168,6 +174,8 @@ export function harness(
 	const events = new NoteEvents();
 	const clock = { now: Date.parse("2026-12-20T12:00:00Z") };
 	const targets = opts.targets ?? [WEBHOOK];
+	const memoryMailer = new MemoryMailer();
+	const mailer = opts.mailer === undefined ? memoryMailer : opts.mailer;
 	const apps = opts.apps?.({ db, clock });
 	const accounts = new UnixAccounts({
 		launch: launchFromEnv(env),
@@ -198,6 +206,8 @@ export function harness(
 		agents: opts.agents,
 		apps,
 		box: opts.box ?? null,
+		mailer,
+		notifier: opts.notifier,
 		now: () => clock.now,
 	});
 	return {
@@ -212,6 +222,7 @@ export function harness(
 		accounts,
 		agents: opts.agents,
 		apps,
+		mailer: memoryMailer,
 	};
 }
 

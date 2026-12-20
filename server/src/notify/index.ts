@@ -3,11 +3,16 @@ import { log } from "../log.ts";
 import type { NoteView } from "../notes/store.ts";
 import type { User } from "../users/store.ts";
 
+/** A message for a user that is not about a note (e.g. an admin: someone asked for access). */
+export type Alert = { title: string; message: string; path: string };
+
 /** A push channel for finished notes. ntfy works today; APNs comes with the native apps. */
 export interface PushProvider {
 	readonly name: string;
 	/** Pushes to the note owner's own channel; does nothing when they have none. */
 	send(note: NoteView, user: User): Promise<void>;
+	/** Pushes an alert to the user's own channel; does nothing when they have none. */
+	alert?(alert: Alert, user: User): Promise<void>;
 }
 
 function title(note: NoteView): string {
@@ -52,6 +57,33 @@ export class NtfyProvider implements PushProvider {
 		return user.ntfy_url ?? "";
 	}
 
+	async alert(alert: Alert, user: User): Promise<void> {
+		const url = this.urlFor(user);
+		if (!url) return;
+		await this.post(url, alert.message, {
+			Title: alert.title,
+			Tags: "bell",
+			Click: `${this.env.PUBLIC_URL}${alert.path}`,
+		});
+	}
+
+	private async post(
+		url: string,
+		body: string,
+		headers: Record<string, string>,
+	): Promise<void> {
+		// NTFY_TOKEN is for the NTFY_URL server: never sent anywhere else.
+		if (this.env.NTFY_TOKEN && sameOrigin(url, this.env.NTFY_URL))
+			headers.Authorization = `Bearer ${this.env.NTFY_TOKEN}`;
+		const res = await this.doFetch(url, {
+			method: "POST",
+			headers,
+			body,
+			signal: AbortSignal.timeout(10_000),
+		});
+		if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+	}
+
 	async send(note: NoteView, user: User): Promise<void> {
 		const url = this.urlFor(user);
 		if (!url) return;
@@ -66,19 +98,10 @@ export class NtfyProvider implements PushProvider {
 			Click: `${this.env.PUBLIC_URL}/#note=${note.id}`,
 			Priority: note.status === "needs_approval" ? "high" : "default",
 		};
-		// NTFY_TOKEN is for the NTFY_URL server: never sent anywhere else.
-		if (this.env.NTFY_TOKEN && sameOrigin(url, this.env.NTFY_URL))
-			headers.Authorization = `Bearer ${this.env.NTFY_TOKEN}`;
 		const body = this.env.NTFY_INCLUDE_RESULT
 			? message(note)
 			: "Open Springbud to see the result.";
-		const res = await this.doFetch(url, {
-			method: "POST",
-			headers,
-			body,
-			signal: AbortSignal.timeout(10_000),
-		});
-		if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+		await this.post(url, body, headers);
 	}
 }
 
@@ -100,6 +123,23 @@ export class Notifier {
 		const providers: PushProvider[] = [];
 		providers.push(new NtfyProvider(env));
 		return new Notifier(providers);
+	}
+
+	/** Pushes an alert to each of these users' own channels. Failures are logged, never thrown. */
+	async alert(alert: Alert, users: User[]): Promise<void> {
+		await Promise.all(
+			this.providers.flatMap((p) =>
+				users.map((u) =>
+					(p.alert?.(alert, u) ?? Promise.resolve()).catch((err) =>
+						log.warn("push failed", {
+							provider: p.name,
+							user: u.id,
+							error: (err as Error).message,
+						}),
+					),
+				),
+			),
+		);
 	}
 
 	/** Pushes final and approval states. Failures are logged, never thrown. */
