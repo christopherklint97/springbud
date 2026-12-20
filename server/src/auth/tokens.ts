@@ -102,22 +102,86 @@ export function redeemPairingCode(
 		if (!row || row.expires_at < now) return null;
 		const user = getUser(db, row.user_id);
 		if (!user || user.disabled_at !== null) return null;
-		const token = newDeviceToken();
-		const device: Device = {
-			id: crypto.randomUUID(),
-			user_id: user.id,
-			name: (deviceName?.trim() || row.name).slice(0, 64),
-			created_at: now,
-			last_seen_at: null,
-			revoked_at: null,
-		};
-		db.query(
-			"INSERT INTO devices (id, user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-		).run(device.id, user.id, device.name, sha256(token), now);
+		const { token, device } = createDevice(
+			db,
+			user.id,
+			deviceName?.trim() || row.name,
+			now,
+		);
 		db.query(
 			"UPDATE pairing_codes SET used_at = ?, device_id = ? WHERE code_hash = ?",
 		).run(now, device.id, hash);
 		return { token, device, user };
+	})();
+}
+
+/**
+ * A new device and its token for a user: pairing, and a companion (an Apple Watch paired through
+ * its iPhone). The name is trimmed and cut to 64 characters; the token is stored hashed.
+ */
+export function createDevice(
+	db: Database,
+	userId: number,
+	name: string,
+	now = Date.now(),
+): { token: string; device: Device } {
+	const token = newDeviceToken();
+	const device: Device = {
+		id: crypto.randomUUID(),
+		user_id: userId,
+		name: name.trim().slice(0, 64),
+		created_at: now,
+		last_seen_at: null,
+		revoked_at: null,
+	};
+	db.query(
+		"INSERT INTO devices (id, user_id, name, token_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+	).run(device.id, userId, device.name, sha256(token), now);
+	return { token, device };
+}
+
+export type PushToken = {
+	/** The APNs device token, lowercase hex. */
+	token: string;
+	environment: "development" | "production";
+	/** The app's bundle id (the APNs topic). */
+	topic: string;
+};
+
+/**
+ * Stores (or with null clears) the APNs token of one of a user's devices. A token belongs to one
+ * app install, so any other device row holding it (an earlier pairing of the same install) loses
+ * it. Returns false when the device is not the user's or is revoked.
+ */
+export function setPushToken(
+	db: Database,
+	userId: number,
+	deviceId: string,
+	push: PushToken | null,
+	now = Date.now(),
+): boolean {
+	return db.transaction(() => {
+		if (push) {
+			db.query(
+				`UPDATE devices SET push_token = NULL, push_environment = NULL, push_topic = NULL,
+					push_updated_at = NULL WHERE push_token = ? AND id != ?`,
+			).run(push.token, deviceId);
+		}
+		return (
+			db
+				.query(
+					`UPDATE devices SET push_token = ?, push_environment = ?, push_topic = ?, push_updated_at = ?
+					WHERE id = ? AND user_id = ? AND revoked_at IS NULL`,
+				)
+				.run(
+					push?.token ?? null,
+					push?.environment ?? null,
+					push?.topic ?? null,
+					push ? now : null,
+					deviceId,
+					userId,
+				).changes === 1
+		);
 	})();
 }
 

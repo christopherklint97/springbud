@@ -406,13 +406,15 @@ on the data of that device's user only.
 | Method & path                              | Purpose                                                     |
 | ------------------------------------------ | ----------------------------------------------------------- |
 | `POST /v1/pair` `{code, name}`             | exchange a pairing code for a device token                  |
-| `POST /v1/notes`                           | multipart `audio` (m4a, webm, ogg, wav, mp3; ≤ 2 MB) and/or `transcript`, `language` (`sv`/`en`), `target`, `durationMs`; `Idempotency-Key` header required. 202, or 200 with `duplicate: true` on a retry |
+| `POST /v1/notes`                           | multipart `audio` (m4a, webm, ogg, wav, mp3; ≤ 2 MB) and/or `transcript`, `language` (`sv`/`en`), `target`, `durationMs`; `Idempotency-Key` header required (per user: the same key from another of your devices is the same note). 202, or 200 with `duplicate: true` on a retry |
 | `GET /v1/notes?since=<ms or ISO>`          | history, newest first                                       |
 | `GET /v1/notes/:id`                        | one note                                                    |
 | `POST /v1/notes/:id/approve` · `/reject` · `/retry` | resolve an approval (the note's user or an admin), retry a failed note |
 | `GET /v1/events`                           | Server-Sent Events: `note` events with your full notes      |
 | `GET /v1/targets` · `POST /v1/targets/:id/mode` `{mode}` · `POST /v1/targets/:id/enabled` `{enabled}` · `POST /v1/targets/:id/reset` | targets, your conversation mode and whether the target is on for you |
 | `GET /v1/devices` · `DELETE /v1/devices/:id` | your paired devices                                       |
+| `POST /v1/devices/companion` `{name}`      | a new device and token for your own user (an Apple Watch paired through its iPhone); 201, same response as `/v1/pair`; 10 an hour per user |
+| `POST /v1/devices/push-token` `{token, environment, topic}` · `DELETE` | store or clear this device's APNs token (hex, 64–200 chars; `development`/`production`; the app's bundle id); 204. Reserved for push notifications from the Apple apps: nothing sends them yet |
 | `GET /v1/me`                               | this device, its user (name, admin) and today's usage and limits |
 | `GET /v1/connections/agents`               | sign-in status of your agent CLIs                           |
 | `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | start (`claude`: `subscription` or `console`; `codex`), poll or cancel your CLI sign-in |

@@ -120,8 +120,9 @@ export function newNoteId(): string {
 }
 
 /**
- * Inserts a note, or returns the existing one when this device already sent the same
- * idempotency key (a retried upload). `created` tells which.
+ * Inserts a note, or returns the existing one when one of the user's devices already sent the
+ * same idempotency key (a retried or relayed upload). `created` tells which. The lookup and the
+ * insert run in one transaction in the one server process, so a key makes one note per user.
  */
 export function insertNote(
 	db: Database,
@@ -129,12 +130,7 @@ export function insertNote(
 	now = Date.now(),
 ): { note: NoteRow; created: boolean } {
 	return db.transaction(() => {
-		const existing = getByIdempotencyKey(
-			db,
-			n.userId,
-			n.deviceId,
-			n.idempotencyKey,
-		);
+		const existing = getByIdempotencyKey(db, n.userId, n.idempotencyKey);
 		if (existing) return { note: existing, created: false };
 		const id = newNoteId();
 		db.query(
@@ -159,17 +155,21 @@ export function insertNote(
 	})();
 }
 
+/**
+ * The user's note with this idempotency key, from any of their devices: a watch may upload a
+ * recording itself and its phone relay the same one later. Notes from before keys were per user
+ * may share a key across devices; the oldest wins.
+ */
 export function getByIdempotencyKey(
 	db: Database,
 	userId: number,
-	deviceId: string,
 	key: string,
 ): NoteRow | null {
 	return db
 		.query(
-			"SELECT * FROM notes WHERE user_id = ? AND device_id = ? AND idempotency_key = ?",
+			"SELECT * FROM notes WHERE user_id = ? AND idempotency_key = ? ORDER BY created_at, id LIMIT 1",
 		)
-		.get(userId, deviceId, key) as NoteRow | null;
+		.get(userId, key) as NoteRow | null;
 }
 
 /**

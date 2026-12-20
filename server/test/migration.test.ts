@@ -4,6 +4,7 @@ import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { authenticate, sha256 } from "../src/auth/tokens.ts";
 import { migrate, openDb } from "../src/db.ts";
+import { getByIdempotencyKey } from "../src/notes/store.ts";
 import { getUser } from "../src/users/store.ts";
 import { tempDir } from "./helpers.ts";
 
@@ -84,7 +85,7 @@ describe("migration to users (004)", () => {
 		expect(
 			(db.query("PRAGMA user_version").get() as { user_version: number })
 				.user_version,
-		).toBe(4);
+		).toBe(5);
 
 		const owner = getUser(db, 1);
 		expect(owner).toMatchObject({ id: 1, is_admin: 1, unix_uid: 20001 });
@@ -172,6 +173,47 @@ describe("migration to users (004)", () => {
 		const db = openDb(join(dir, "springbud.db"));
 		expect(getUser(db, 1)?.unix_uid).toBe(20001);
 		expect(readdirSync(dir).includes("backups")).toBe(false);
+		db.close();
+	});
+});
+
+describe("idempotency keys per user (005)", () => {
+	test("a key already on two devices of one user does not stop the migration", () => {
+		const dir = tempDir("springbud-migration-");
+		const path = join(dir, "springbud.db");
+		const old = new Database(path, { create: true, strict: true });
+		old.exec("PRAGMA foreign_keys = ON");
+		expect(migrate(old, 4)).toBe(4);
+		const dev = old.query(
+			"INSERT INTO devices (id, user_id, name, token_hash, created_at) VALUES (?, 1, ?, ?, ?)",
+		);
+		dev.run("dev-watch", "Watch", sha256(ADMIN_TOKEN), T0);
+		dev.run("dev-phone", "iPhone", sha256(PHONE_TOKEN), T0);
+		const note = old.query(
+			"INSERT INTO notes (id, user_id, device_id, idempotency_key, status, created_at, updated_at) VALUES (?, 1, ?, 'same-key', 'done', ?, ?)",
+		);
+		note.run("n-phone", "dev-phone", T0 + 5, T0 + 5);
+		note.run("n-watch", "dev-watch", T0, T0);
+		old.close();
+
+		const db = openDb(path);
+		expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
+		expect(db.query("SELECT COUNT(*) AS n FROM notes").get()).toEqual({
+			n: 2,
+		});
+		// The oldest of the two answers a retry.
+		expect(getByIdempotencyKey(db, 1, "same-key")?.id).toBe("n-watch");
+		expect(
+			db
+				.query(
+					"SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'notes_user_idempotency'",
+				)
+				.get(),
+		).toEqual({ name: "notes_user_idempotency" });
+		expect(db.query("SELECT push_token FROM devices").all()).toEqual([
+			{ push_token: null },
+			{ push_token: null },
+		]);
 		db.close();
 	});
 });
