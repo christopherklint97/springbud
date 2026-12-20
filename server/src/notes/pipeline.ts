@@ -1,9 +1,17 @@
 import type { Database } from "bun:sqlite";
+import { AppError, type AppGateway } from "../apps/gateway.ts";
+import { resultText } from "../apps/mcp-client.ts";
 import type { Env, TargetConfig } from "../config.ts";
 import { log } from "../log.ts";
 import type { Notifier } from "../notify/index.ts";
 import type { ModelClient } from "../router/openrouter.ts";
-import { type Decision, route, summarize } from "../router/router.ts";
+import {
+	type Decision,
+	type RouterApps,
+	route,
+	summarize,
+	type ToolStep,
+} from "../router/router.ts";
 import { transcribe } from "../stt/transcribe.ts";
 import {
 	effectiveMode,
@@ -16,8 +24,10 @@ import type { NoteEvents } from "./events.ts";
 import type { NoteStatus } from "./states.ts";
 import {
 	getNote,
+	type NoteAction,
 	type NoteRow,
 	notesInStatus,
+	parseAction,
 	patchNote,
 	TransitionError,
 	toView,
@@ -32,6 +42,8 @@ export type PipelineDeps = {
 	runnerFor: (t: TargetConfig) => TargetRunner;
 	events: NoteEvents;
 	notifier: Notifier;
+	/** Connected apps (absent when SECRETS_KEY is not set). */
+	apps?: AppGateway;
 	now?: () => number;
 };
 
@@ -193,12 +205,17 @@ export class Pipeline {
 				language: note.language,
 				targets: this.d.targets,
 				requestedTarget: note.requested_target,
+				apps: this.routerApps(),
 			});
 			log.info("routed", {
 				note: id,
 				kind: decision.kind,
 				target: decision.kind === "handoff" ? decision.targetId : "router",
-				approval: decision.kind === "handoff" ? decision.needsApproval : false,
+				approval:
+					decision.kind === "handoff"
+						? decision.needsApproval
+						: decision.kind === "tool_approval",
+				tools: decision.kind === "handoff" ? 0 : decision.steps.length,
 				ms: this.now() - started,
 			});
 			await this.apply(note, decision);
@@ -207,9 +224,43 @@ export class Pipeline {
 		}
 	}
 
+	private routerApps(): RouterApps | undefined {
+		const apps = this.d.apps;
+		if (!apps?.enabled) return undefined;
+		const tools = apps.routerTools();
+		if (!tools.length) return undefined;
+		return {
+			tools,
+			summary: apps.summary(),
+			call: (app, tool, args) => apps.call(app, tool, args),
+			approvalReason: (app, tool, args, transcript) =>
+				apps.approvalReason(app, tool, args, transcript),
+			resultText: (r) => resultText(r),
+		};
+	}
+
 	private async apply(note: NoteRow, decision: Decision): Promise<void> {
 		if (decision.kind === "reply") {
-			this.finish(note.id, "router", decision.text, decision.text, null, null);
+			this.finish(
+				note.id,
+				"router",
+				withSteps(decision.text, decision.steps),
+				decision.text,
+				null,
+				null,
+			);
+			return;
+		}
+		if (decision.kind === "tool_approval") {
+			const action: NoteAction = { via: "router", calls: [decision.call] };
+			this.move(note.id, "needs_approval", {
+				target_id: "router",
+				instruction: decision.instruction,
+				risk: decision.risk,
+				approval_reason: decision.call.reason,
+				action: JSON.stringify(action),
+				result: decision.steps.length ? withSteps("", decision.steps) : null,
+			});
 			return;
 		}
 		if (decision.needsApproval) {
@@ -229,19 +280,67 @@ export class Pipeline {
 		);
 	}
 
-	/** Approves a note waiting in needs_approval; the hand-off runs in the background. */
+	/**
+	 * Approves a note waiting in needs_approval; the hand-off or the app calls run in the
+	 * background.
+	 */
 	approve(id: string): NoteRow {
-		// Only from needs_approval, and with the target and instruction of the row the update
-		// returned: what was approved is exactly what runs.
+		// Only from needs_approval, and with the target, instruction and app calls of the row the
+		// update returned: what was approved is exactly what runs.
 		const moved = this.move(id, "working", {}, ["needs_approval"]);
+		const action = parseAction(moved.action);
 		this.track(
-			this.runHandoff(
-				moved,
-				moved.target_id ?? "",
-				moved.instruction ?? "",
+			(action
+				? this.runApprovedCalls(moved, action)
+				: this.runHandoff(moved, moved.target_id ?? "", moved.instruction ?? "")
 			).catch((err) => this.fail(id, err)),
 		);
 		return moved;
+	}
+
+	/** Runs the app calls the user approved, exactly as stored, then summarises. */
+	private async runApprovedCalls(
+		note: NoteRow,
+		action: NoteAction,
+	): Promise<void> {
+		const apps = this.d.apps;
+		if (!apps?.enabled) throw new Error("Connected apps are not configured.");
+		const steps: ToolStep[] = [];
+		for (const c of action.calls) {
+			try {
+				const r = await apps.call(c.app, c.tool, c.args);
+				steps.push({ ...c, ok: !r.isError, output: resultText(r) });
+			} catch (err) {
+				steps.push({
+					...c,
+					ok: false,
+					output:
+						err instanceof AppError ? err.message : "The app call failed.",
+				});
+			}
+		}
+		log.info("approved app calls ran", {
+			note: note.id,
+			calls: steps.length,
+			failed: steps.filter((s) => !s.ok).length,
+		});
+		const previous = note.result ? `${note.result}\n\n` : "";
+		const result = previous + withSteps("", steps);
+		const transcript = note.transcript ?? note.client_transcript ?? "";
+		const summary = await summarize(
+			this.d.client,
+			this.d.env,
+			result,
+			transcript,
+		);
+		this.finish(
+			note.id,
+			note.target_id ?? "router",
+			result.slice(0, MAX_RESULT_CHARS),
+			summary,
+			note.conversation_key,
+			note.session_ref,
+		);
 	}
 
 	reject(id: string): NoteRow {
@@ -313,15 +412,35 @@ export class Pipeline {
 				timeZone: env.TIMEZONE,
 				recentWindowMinutes: env.RECENT_WINDOW_MINUTES,
 			});
-			const out = await runner.run({
-				noteId: note.id,
-				createdAt: new Date(note.created_at).toISOString(),
-				transcript,
-				instruction,
-				language: note.language,
-				mode,
-				conversation,
-			});
+			// Agent targets reach the connected apps through the local proxy, with a token for
+			// this run only.
+			const run =
+				target.kind !== "webhook"
+					? (this.d.apps?.openRun({
+							noteId: note.id,
+							targetId: target.id,
+							transcript,
+							timeoutMs:
+								(target.timeoutSeconds ?? 0) * 1000 ||
+								env.AGENT_TIMEOUT_SECONDS * 1000,
+						}) ?? null)
+					: null;
+			let out: Awaited<ReturnType<typeof runner.run>>;
+			let blocked: NoteAction["calls"] = [];
+			try {
+				out = await runner.run({
+					noteId: note.id,
+					createdAt: new Date(note.created_at).toISOString(),
+					transcript,
+					instruction,
+					language: note.language,
+					mode,
+					conversation,
+					apps: run ? { url: run.url, token: run.token } : null,
+				});
+			} finally {
+				blocked = run?.close() ?? [];
+			}
 			recordConversation(
 				db,
 				target.id,
@@ -337,6 +456,21 @@ export class Pipeline {
 				ms: this.now() - started,
 			});
 			const summary = await summarize(client, env, out.output, transcript);
+			if (blocked.length) {
+				// The agent asked for app actions that need the user's approval: the note waits,
+				// and approving runs exactly those calls.
+				const action: NoteAction = { via: target.id, calls: blocked };
+				this.move(note.id, "needs_approval", {
+					target_id: target.id,
+					result: out.output.slice(0, MAX_RESULT_CHARS),
+					summary,
+					conversation_key: conversation.key,
+					session_ref: out.sessionRef,
+					approval_reason: blocked.map((b) => b.reason).join(" "),
+					action: JSON.stringify(action),
+				});
+				return;
+			}
 			this.finish(
 				note.id,
 				target.id,
@@ -369,6 +503,16 @@ export class Pipeline {
 			patchNote(this.d.db, id, { audio_path: null });
 		}
 	}
+}
+
+/** A result with the app calls the router made, as plain lines before the reply. */
+function withSteps(text: string, steps: ToolStep[]): string {
+	if (!steps.length) return text;
+	const lines = steps.map(
+		(s) =>
+			`${s.ok ? "✓" : "✗"} ${s.app} · ${s.tool}${s.output ? `\n${s.output}` : ""}`,
+	);
+	return [...lines, text].filter(Boolean).join("\n\n");
 }
 
 /** Deletes audio past its retention: done notes after N days, failed/rejected after M days. */

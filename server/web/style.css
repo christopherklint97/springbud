@@ -373,3 +373,48 @@ button.danger-inline {
 	letter-spacing: 0.08em;
 	user-select: all;
 }
+
+.perms {
+	width: 100%;
+	border-collapse: collapse;
+	font-size: 0.9rem;
+	margin: 0.5rem 0;
+}
+.perms th,
+.perms td {
+	text-align: left;
+	padding: 0.3rem 0.4rem;
+	border-bottom: 1px solid var(--line, #ddd);
+}
+.perms td {
+	text-align: center;
+}
+.perms .chip {
+	margin-left: 0.4rem;
+}
+.presets {
+	display: grid;
+	gap: 0.75rem;
+}
+.preset,
+.add-app {
+	margin-top: 0.75rem;
+}
+.token-form,
+.custom-app {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	align-items: center;
+	margin-top: 0.5rem;
+}
+.token-form label,
+.custom-app label {
+	flex-basis: 100%;
+}
+.actions-list pre {
+	white-space: pre-wrap;
+	word-break: break-word;
+	font-size: 0.85rem;
+	margin: 0.25rem 0 0.5rem;
+}

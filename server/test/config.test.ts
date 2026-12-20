@@ -60,7 +60,7 @@ describe("router", () => {
 			requestedTarget: null,
 			now: new Date("2026-12-20T12:00:00Z"),
 		});
-		expect(d).toEqual({ kind: "reply", text: "Klockan är 13:00." });
+		expect(d).toEqual({ kind: "reply", text: "Klockan är 13:00.", steps: [] });
 		expect(model.calls[0]?.system).toContain("13:00");
 		expect(model.calls[0]?.system).toContain("Europe/Stockholm");
 	});

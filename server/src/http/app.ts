@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "bun";
+import { AppError, type AppGateway } from "../apps/gateway.ts";
 import {
 	authenticate,
 	type Device,
@@ -50,6 +51,8 @@ export type AppDeps = {
 	version: string;
 	/** The agent CLIs' sign-in relay (admin only). */
 	agents?: AgentConnections;
+	/** Connected apps (admin only). */
+	apps?: AppGateway;
 	now?: () => number;
 };
 
@@ -254,6 +257,117 @@ export function createApp(d: AppDeps) {
 			return json(await agents.logout(provider));
 		}
 		return problem(405, "method_not_allowed", "Method not allowed.");
+	}
+
+	/** /v1/apps…: connected apps (remote MCP servers). Admin only. */
+	async function appRoutes(ctx: Ctx, device: Device): Promise<Response | null> {
+		const { url, req } = ctx;
+		const path = url.pathname;
+		if (path !== "/v1/apps" && !path.startsWith("/v1/apps/")) return null;
+		if (!device.is_admin) return forbidden();
+		const apps = d.apps;
+		if (!apps?.enabled)
+			return problem(
+				503,
+				"unavailable",
+				"Connected apps are off: set SECRETS_KEY on the server.",
+			);
+		try {
+			if (path === "/v1/apps" && req.method === "GET")
+				return json({
+					apps: apps.list(),
+					consumers: apps.consumers(),
+					redirectUri: apps.redirectUri,
+				});
+			if (path === "/v1/apps/presets" && req.method === "GET")
+				return json({ presets: apps.presets() });
+			if (path === "/v1/apps" && req.method === "POST") {
+				const body = await readJson(req);
+				const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+				log.info("app add requested", { device: device.id });
+				// A pasted token goes to the gateway (encrypted at rest) and nowhere else.
+				const res = await apps.add({
+					preset: str(body.preset),
+					url: str(body.url),
+					name: str(body.name),
+					token: str(body.token),
+				});
+				return json(res, 201);
+			}
+			const m = path.match(
+				/^\/v1\/apps\/([a-z][a-z0-9_]{0,31})(?:\/(connect|refresh|permissions))?$/,
+			);
+			if (!m) return problem(404, "not_found", "No such endpoint.");
+			const id = m[1] as string;
+			const action = m[2];
+			if (!action && req.method === "GET") {
+				const app = apps.get(id);
+				return app ? json({ app }) : problem(404, "not_found", "No such app.");
+			}
+			if (!action && req.method === "DELETE") {
+				log.info("app remove requested", { app: id, device: device.id });
+				return apps.remove(id)
+					? json({ removed: true })
+					: problem(404, "not_found", "No such app.");
+			}
+			if (action === "connect" && req.method === "POST") {
+				const body = await readJson(req);
+				return json(
+					await apps.connect(
+						id,
+						typeof body.token === "string" ? body.token : undefined,
+					),
+				);
+			}
+			if (action === "refresh" && req.method === "POST")
+				return json({ app: await apps.refreshTools(id) });
+			if (action === "permissions" && req.method === "PUT") {
+				const body = await readJson(req);
+				const consumer = typeof body.consumer === "string" ? body.consumer : "";
+				const tools =
+					body.tools === "*"
+						? "*"
+						: Array.isArray(body.tools)
+							? body.tools.filter((t): t is string => typeof t === "string")
+							: null;
+				if (!tools)
+					return problem(400, "bad_request", 'tools: a list of names or "*"');
+				return json({ app: apps.setPermission(id, consumer, tools) });
+			}
+			return problem(405, "method_not_allowed", "Method not allowed.");
+		} catch (err) {
+			if (err instanceof AppError)
+				return problem(err.status, "app_error", err.message);
+			throw err;
+		}
+	}
+
+	/** The OAuth redirect back from an app's provider. Bound to the flow by its state. */
+	async function oauthCallback(ctx: Ctx): Promise<Response> {
+		const q = ctx.url.searchParams;
+		const state = q.get("state") ?? "";
+		const back = (app: string | null, result: string) =>
+			new Response(null, {
+				status: 302,
+				headers: {
+					Location: `/?${new URLSearchParams({ ...(app ? { app } : {}), result })}#connections`,
+					"Cache-Control": "no-store",
+				},
+			});
+		if (!d.apps?.enabled || !state || state.length > 200)
+			return problem(400, "bad_request", "This is not a valid sign-in reply.");
+		const error = q.get("error");
+		if (error) return back(d.apps.failOAuth(state, error), "denied");
+		const code = q.get("code") ?? "";
+		if (!code || code.length > 4096)
+			return problem(400, "bad_request", "This is not a valid sign-in reply.");
+		try {
+			const app = await d.apps.completeOAuth(state, code);
+			return back(app.id, "connected");
+		} catch (err) {
+			if (err instanceof AppError) return back(null, "error");
+			throw err;
+		}
 	}
 
 	async function pair(ctx: Ctx): Promise<Response> {
@@ -502,6 +616,8 @@ export function createApp(d: AppDeps) {
 
 		if (path === "/healthz") return json({ ok: true, version: d.version });
 		if (path === "/v1/pair" && method === "POST") return pair(ctx);
+		if (path === "/oauth/callback" && method === "GET")
+			return oauthCallback(ctx);
 
 		if (path.startsWith("/v1/")) {
 			const device = requireDevice(ctx);
@@ -511,6 +627,8 @@ export function createApp(d: AppDeps) {
 				return json({ device, isAdmin: device.is_admin === 1 });
 			const agentRes = await agentRoutes(ctx, device);
 			if (agentRes) return agentRes;
+			const appRes = await appRoutes(ctx, device);
+			if (appRes) return appRes;
 			if (path === "/v1/events" && method === "GET") return events(ctx);
 
 			if (path === "/v1/notes" && method === "POST")

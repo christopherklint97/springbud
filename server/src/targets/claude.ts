@@ -56,14 +56,18 @@ export function claudeToolLists(t: ClaudeTargetConfig): {
 }
 
 /**
- * argv for `claude -p`. The prompt is not in argv (it goes in on stdin) and neither is anything
- * secret: the CLI authenticates with the sign-in stored in its own HOME.
+ * argv for `claude -p`. The prompt is not in argv (it goes in on stdin), and nothing long-lived
+ * is either: the CLI authenticates with the sign-in stored in its own HOME, and the connected
+ * apps' endpoint takes a token that only works for this run.
  */
 export function buildClaudeArgs(
 	t: ClaudeTargetConfig,
 	session: { id: string; resume: boolean },
+	apps?: { url: string; token: string } | null,
 ): string[] {
 	const { allowed, denied } = claudeToolLists(t);
+	// The connected apps' tools: the proxy decides which exist and queues the risky ones.
+	if (apps) allowed.push(`mcp__${APPS_SERVER}`);
 	const args = [
 		"-p",
 		"--output-format",
@@ -83,8 +87,11 @@ export function buildClaudeArgs(
 	if (allowed.length) args.push("--allowedTools", ...allowed);
 	args.push("--disallowedTools", ...denied);
 	// Resumed sessions do not keep MCP config or tool lists, so they are passed on every run.
-	if (t.mcpConfig)
-		args.push("--strict-mcp-config", "--mcp-config", t.mcpConfig);
+	const mcp: string[] = [];
+	if (t.mcpConfig) mcp.push(t.mcpConfig);
+	if (apps) mcp.push(claudeAppsConfig(apps));
+	if (t.mcpConfig) args.push("--strict-mcp-config");
+	if (mcp.length) args.push("--mcp-config", ...mcp);
 	if (t.model) args.push("--model", t.model);
 	args.push(
 		"--append-system-prompt",
@@ -92,6 +99,25 @@ export function buildClaudeArgs(
 	);
 	args.push(session.resume ? "--resume" : "--session-id", session.id);
 	return args;
+}
+
+/** The MCP server name of the connected apps in the agents' config. */
+export const APPS_SERVER = "springbud";
+
+/**
+ * Inline MCP config for the run's proxy endpoint. The token is valid for this run only, for the
+ * tools enabled for this target, and is revoked when the run ends.
+ */
+export function claudeAppsConfig(apps: { url: string; token: string }): string {
+	return JSON.stringify({
+		mcpServers: {
+			[APPS_SERVER]: {
+				type: "http",
+				url: apps.url,
+				headers: { Authorization: `Bearer ${apps.token}` },
+			},
+		},
+	});
 }
 
 export type ClaudeResult = {
@@ -145,7 +171,7 @@ export class ClaudeCodeRunner implements TargetRunner {
 	spec(input: HandoffInput, session: { id: string; resume: boolean }): RunSpec {
 		return {
 			bin: this.opts.bin,
-			args: buildClaudeArgs(this.target, session),
+			args: buildClaudeArgs(this.target, session, input.apps),
 			cwd: this.target.workdir,
 			env: childEnv(this.opts.agentHome, this.opts.timeZone),
 			stdin: agentPrompt(input),

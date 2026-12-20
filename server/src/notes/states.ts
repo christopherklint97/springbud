@@ -16,7 +16,8 @@ export const TRANSITIONS: Record<NoteStatus, readonly NoteStatus[]> = {
 	transcribing: ["routing", "failed"],
 	routing: ["working", "needs_approval", "done", "failed"],
 	needs_approval: ["working", "rejected"],
-	working: ["done", "failed"],
+	// An agent run whose app tool calls wait for approval ends in needs_approval.
+	working: ["done", "needs_approval", "failed"],
 	done: [],
 	rejected: [],
 	// A failed note can be queued again (retry) while its audio or transcript is still there.

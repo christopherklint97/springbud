@@ -1,4 +1,5 @@
 import type { CodexTargetConfig } from "../config.ts";
+import { APPS_SERVER } from "./claude.ts";
 import {
 	agentPrompt,
 	childEnv,
@@ -22,6 +23,7 @@ import {
 export function buildCodexArgs(
 	t: CodexTargetConfig,
 	threadId: string | null,
+	apps?: { url: string } | null,
 ): string[] {
 	const common = [
 		"--json",
@@ -31,11 +33,26 @@ export function buildCodexArgs(
 		"-c",
 		'approval_policy="never"',
 	];
+	if (apps) {
+		// The connected apps' proxy; its token comes from the environment, and the proxy itself
+		// queues the calls that need the user's approval, so Codex does not ask again.
+		common.push(
+			"-c",
+			`mcp_servers.${APPS_SERVER}.url=${JSON.stringify(apps.url)}`,
+			"-c",
+			`mcp_servers.${APPS_SERVER}.bearer_token_env_var="${APPS_TOKEN_ENV}"`,
+			"-c",
+			`mcp_servers.${APPS_SERVER}.default_tools_approval_mode="approve"`,
+		);
+	}
 	if (t.model) common.push("-m", t.model);
 	return threadId
 		? ["exec", "resume", ...common, threadId, "-"]
 		: ["exec", ...common, "-s", t.sandbox, "-C", t.workdir, "-"];
 }
+
+/** The environment variable Codex reads the run's proxy token from. */
+export const APPS_TOKEN_ENV = "SPRINGBUD_MCP_TOKEN";
 
 export type CodexResult = {
 	text: string;
@@ -89,9 +106,12 @@ export class CodexRunner implements TargetRunner {
 	spec(input: HandoffInput, threadId: string | null): RunSpec {
 		return {
 			bin: this.opts.bin,
-			args: buildCodexArgs(this.target, threadId),
+			args: buildCodexArgs(this.target, threadId, input.apps),
 			cwd: this.target.workdir,
-			env: childEnv(this.opts.agentHome, this.opts.timeZone),
+			env: {
+				...childEnv(this.opts.agentHome, this.opts.timeZone),
+				...(input.apps ? { [APPS_TOKEN_ENV]: input.apps.token } : {}),
+			},
 			stdin: agentPrompt(input),
 			timeoutMs:
 				(this.target.timeoutSeconds ?? 0) * 1000 || this.opts.timeoutMs,

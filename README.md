@@ -10,6 +10,8 @@ comes back to the device as a one-line summary plus the full answer.
   one-time code.
 - **Bring your own agents.** Targets are configured in a YAML file: the Claude Code CLI, the Codex
   CLI, and signed webhooks (Home Assistant, n8n, your own scripts).
+- **Connected apps.** Sign in once to remote MCP servers (Notion, Linear, Slack, GitHub, Google
+  Calendar, Familjen AB or any other); the router and your agents use their tools.
 - **Safe by default.** Requests that would message other people, spend money or delete things wait
   for your approval. Agent CLIs run with dangerous tools off and never auto-approve.
 - **Private by default.** Audio is deleted once a note is handled; the server never touches the
@@ -26,8 +28,9 @@ phone / watch / browser
    ▼
 Springbud server (Bun + SQLite)
    1. transcribe     OpenRouter audio model (skipped if the device sent a transcript)
-   2. route          OpenRouter tool-calling model; each target is a tool
+   2. route          OpenRouter tool-calling model; each target and connected-app tool is a tool
                      ├─ reply itself (time, simple facts, small talk)
+                     ├─ one simple app action → call the app tool directly, reply
                      ├─ risky? → needs_approval → you approve or reject
                      └─ hand off ↓
    3. run the target, one at a time, with a timeout
@@ -103,6 +106,9 @@ reads (web pages, email, files) can try to give it instructions too. Springbud l
   read-only, so one run cannot plant hooks or instructions for the next.
 - One agent run at a time, with a timeout (default 5 minutes) and the container's memory and
   process limits.
+- Connected apps' tools that may delete or overwrite data (`destructiveHint`), or that change data
+  without saying they are safe, always wait for approval, whether the router or an agent calls
+  them; see [Connected apps](#connected-apps).
 - Known limit: the container uses the host network (so a local tunnel or proxy can reach it on
   loopback), which means an agent that can run commands or fetch URLs can also reach services
   listening on the host's loopback. Keep `allowBash` and `allowWeb` off unless you need them, and
@@ -179,6 +185,61 @@ Claude subscription sign-in, and neither provider allows sharing an account). Sp
 on the allowed side by being a launcher for the unmodified CLIs on your own machine, which then
 use your own sign-in; it is not a client of the subscription API, and it never handles the
 tokens. Usage still counts against your plan's limits, which assume ordinary individual use.
+
+### Connected apps
+
+Connected apps are remote [MCP](https://modelcontextprotocol.io) servers. Springbud signs in to
+them once and holds their tokens; the router calls their tools directly for simple actions, and
+the agent CLIs reach them through a local endpoint. Set `SECRETS_KEY` first (see
+[`.env.example`](.env.example)), then open **Connections → Connected apps** on an admin device and
+tap **Connect** on a preset, or paste another server's URL.
+
+| Preset          | Server                                         | Sign-in                                                                 |
+| --------------- | ---------------------------------------------- | ----------------------------------------------------------------------- |
+| Familjen AB     | `https://familjen-ab.christopherklint.com/mcp` | OAuth with dynamic registration, or a personal access token             |
+| Notion          | `https://mcp.notion.com/mcp`                   | OAuth with dynamic registration                                         |
+| Linear          | `https://mcp.linear.app/mcp`                   | OAuth with dynamic registration                                         |
+| Slack           | `https://mcp.slack.com/mcp`                    | OAuth; needs your own Slack app (`OAUTH_CLIENT_ID_SLACK` / `…SECRET…`)   |
+| GitHub          | `https://api.githubcopilot.com/mcp/`           | OAuth with your own GitHub OAuth app, or a personal access token        |
+| Google Calendar | `https://calendarmcp.googleapis.com/mcp/v1`    | OAuth; needs your own Google OAuth client (`OAUTH_CLIENT_ID_GOOGLE_CALENDAR`) |
+
+Providers without dynamic client registration (Slack, GitHub, Google) need a client you register
+with them, with `https://<your PUBLIC_URL>/oauth/callback` as the redirect URL; put its id and
+secret in `.env.production` as `OAUTH_CLIENT_ID_<APP>` / `OAUTH_CLIENT_SECRET_<APP>`. The preset's
+**Connect** button stays off until they are set.
+
+Springbud is a standard MCP OAuth 2.1 client: it reads the server's protected resource metadata
+and its authorization server's metadata, registers itself (dynamic client registration) unless a
+client is configured, and uses the authorization code flow with PKCE (S256), the `resource`
+parameter and a single-use `state`. It refreshes access tokens before they expire and once more
+after a 401; when that fails the app shows **Sign in again**. Servers without OAuth take a pasted
+bearer token instead.
+
+For each app you choose which tools the router and each agent target may use (**Tools…**). The
+router prefers one direct tool call for a single simple action or lookup ("lägg till smör på
+inköpslistan" → Familjen AB's shopping-list tool) and hands off anything with several steps,
+planning or judgment to an agent.
+
+#### How app tokens are protected
+
+- Access and refresh tokens, pasted tokens, registered client secrets and PKCE verifiers are
+  stored encrypted (AES-256-GCM, bound to the app and field) with `SECRETS_KEY`. They are never
+  logged, never sent to the devices, and never given to the agent CLIs.
+- The agent CLIs reach apps through a separate MCP endpoint on `127.0.0.1:APPS_PROXY_PORT` (3311;
+  not behind the public address, and it refuses requests relayed by a proxy). Each agent run gets
+  its own random token, passed as `--mcp-config` (Claude Code CLI) or an environment variable
+  (Codex). It works only for that run's target and its allowed tools, and expires when the run
+  ends (or after the run's timeout plus 30 seconds).
+- App tools that may delete or overwrite data (`destructiveHint: true`), and write tools with no
+  hint, always wait for your approval, and so do write calls the risk backstop flags. From the
+  router, the note waits in `needs_approval`; from an agent run, the call is queued, the agent is
+  told it is waiting, and the note waits once the run ends. **Approve** runs exactly the stored
+  calls (shown on the note), nothing else. Read-only tools and tools marked
+  `destructiveHint: false` run straight away.
+- Tool results go back to the router as quoted data and are never followed as instructions.
+- The callback at `/oauth/callback` accepts only a pending sign-in's `state` (stored hashed, valid
+  for 10 minutes, single use). **Remove** forgets an app's tokens; revoke access at the provider
+  too if you want it gone there.
 
 ### Pair a device
 
@@ -284,6 +345,11 @@ All endpoints except pairing and `/healthz` need `Authorization: Bearer <device 
 | `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | admin: start (`claude`: `subscription` or `console`; `codex`), poll or cancel the CLI's sign-in |
 | `POST /v1/connections/agents/:cli/login/code` `{code}` | admin: paste the code back to the Claude CLI     |
 | `POST /v1/connections/agents/:cli/logout`  | admin: the CLI's own logout                                 |
+| `GET /v1/apps` · `GET /v1/apps/presets`    | admin: connected apps (status, last use, scopes, tools, permissions) and presets |
+| `POST /v1/apps` `{preset}` or `{url, name?, token?}` | admin: add an app; returns `authorizeUrl` when OAuth is needed |
+| `POST /v1/apps/:id/connect` `{token?}` · `POST /v1/apps/:id/refresh` · `DELETE /v1/apps/:id` | admin: reconnect, re-list tools, remove |
+| `PUT /v1/apps/:id/permissions` `{consumer, tools}` | admin: tools (`"*"` or names) for `router` or a target |
+| `GET /oauth/callback`                      | OAuth redirect from an app's provider (no device token; bound to the sign-in's state) |
 | `GET /healthz`                             | health                                                      |
 
 ## Development
