@@ -125,21 +125,29 @@ export class Notifier {
 		return new Notifier(providers);
 	}
 
-	/** Pushes an alert to each of these users' own channels. Failures are logged, never thrown. */
-	async alert(alert: Alert, users: User[]): Promise<void> {
-		await Promise.all(
+	/**
+	 * Pushes an alert to each of these users' own channels. Failures are logged, never thrown;
+	 * false when any failed.
+	 */
+	async alert(alert: Alert, users: User[]): Promise<boolean> {
+		const results = await Promise.all(
 			this.providers.flatMap((p) =>
 				users.map((u) =>
-					(p.alert?.(alert, u) ?? Promise.resolve()).catch((err) =>
-						log.warn("push failed", {
-							provider: p.name,
-							user: u.id,
-							error: (err as Error).message,
-						}),
+					(p.alert?.(alert, u) ?? Promise.resolve()).then(
+						() => true,
+						(err) => {
+							log.warn("push failed", {
+								provider: p.name,
+								user: u.id,
+								error: (err as Error).message,
+							});
+							return false;
+						},
 					),
 				),
 			),
 		);
+		return results.every(Boolean);
 	}
 
 	/** Pushes final and approval states. Failures are logged, never thrown. */

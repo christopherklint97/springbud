@@ -394,6 +394,17 @@ to an outbox file (`EMAIL_OUTBOX`, default `<DATA_DIR>/outbox.jsonl`, mode 600) 
 never called; `EMAIL_OUTBOX` alone does the same in development. Addresses are kept only in the
 database: logs contain neither addresses nor codes.
 
+### Setup guide
+
+After the first sign-in the web recorder opens on a short guide (Swedish or English, made for a
+phone): 1. name and language, 2. connect Claude (the sign-in relay above), 3. connect Codex
+(optional; device code sign-in must be turned on in ChatGPT's security settings), 4. connected
+apps (optional, opens Connections), 5. notifications (optional: an ntfy topic, prefilled with a
+long random one, and a test push), 6. adding Springbud to the iPhone Home Screen and a first test
+note through the router. Every step can be skipped. The step is stored on the server, so the
+guide resumes on any device (an iPhone Home Screen web app keeps its own sign-in), and "Finish
+later" leaves a reminder on the main screen. **Settings → Setup guide** opens it again.
+
 ### Household
 
 A new installation has one user, `owner`, who is an admin; an installation from before
@@ -583,8 +594,9 @@ on the data of that device's user only.
 | `GET /v1/devices` · `DELETE /v1/devices/:id` | your paired devices                                       |
 | `POST /v1/devices/companion` `{name}`      | a new device and token for your own user (an Apple Watch paired through its iPhone); 201, same response as `/v1/pair`; 10 an hour per user |
 | `POST /v1/devices/push-token` `{token, environment, topic}` · `DELETE` | store or clear this device's APNs token (hex, 64–200 chars; `development`/`production`; the app's bundle id); 204. Reserved for push notifications from the Apple apps: nothing sends them yet |
-| `GET /v1/me`                               | this device, its user (name, admin), today's usage and limits, and the user's `ntfyUrl` |
-| `PATCH /v1/me` `{ntfyUrl}`                 | set (topic name or https URL) or clear (`null`) the user's own ntfy topic |
+| `GET /v1/me`                               | this device, its user (name, admin), today's usage and limits, the user's `ntfyUrl`, `email`, `language` and `onboarding` `{step, steps, done}`, and `emailSignIn` |
+| `PATCH /v1/me` `{ntfyUrl?, name?, language?, onboardingStep?, onboardingDone?}` | your own ntfy topic (topic name or https URL, `null` clears), name, language (`sv`/`en`) and setup guide state (step 0–5, done); answers `{name, ntfyUrl, language, onboarding}` |
+| `POST /v1/me/notify-test`                  | send a test push to your own ntfy topic (409 without one; 5 per 15 minutes) |
 | `POST /v1/me/email` `{email, lang?}` · `POST /v1/me/email/verify` `{email, code}` · `DELETE /v1/me/email` | your own sign-in address: send a code to it, confirm it, remove it |
 | `GET /v1/invites` · `POST /v1/invites` `{email}` · `POST /v1/invites/remove` `{email}` | admin: the invite list and waiting access requests · invite · remove |
 | `POST /v1/invites/approve` `{email}` · `POST /v1/invites/deny` `{email}` | admin: approve (onto the invite list) or deny an access request |
