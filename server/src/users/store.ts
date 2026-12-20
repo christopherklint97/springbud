@@ -160,6 +160,101 @@ export function setUserDisabled(
 	})();
 }
 
+/** Where a bare ntfy topic name goes when the installation has no NTFY_URL of its own. */
+export const NTFY_DEFAULT_SERVER = "https://ntfy.sh";
+
+function privateIpv4(host: string): boolean {
+	const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+	if (!m) return false;
+	const [a, b] = [Number(m[1]), Number(m[2])];
+	return (
+		a === 0 ||
+		a === 10 ||
+		a === 127 ||
+		(a === 100 && b >= 64 && b <= 127) ||
+		(a === 169 && b === 254) ||
+		(a === 172 && b >= 16 && b <= 31) ||
+		(a === 192 && b === 168) ||
+		a >= 224
+	);
+}
+
+/**
+ * A user's ntfy target from what they typed: a full https URL of a topic (https://ntfy.sh/abc or
+ * a self-hosted server), or a bare topic name, which goes to the installation's ntfy server (the
+ * one in NTFY_URL, else ntfy.sh). Empty means no notifications. The server posts to this URL, so
+ * it must be https, carry no credentials, and not point at loopback or private addresses.
+ */
+export function normalizeNtfyUrl(
+	input: string | null,
+	server: string = NTFY_DEFAULT_SERVER,
+): string | null {
+	const v = (input ?? "").trim();
+	if (!v) return null;
+	if (v.length > 300) throw new UserError("The ntfy topic is too long.");
+	if (/^[A-Za-z0-9_-]{1,64}$/.test(v)) {
+		let origin = NTFY_DEFAULT_SERVER;
+		try {
+			const u = new URL(server);
+			if (u.protocol === "https:") origin = u.origin;
+		} catch {}
+		return `${origin}/${v}`;
+	}
+	let url: URL;
+	try {
+		url = new URL(v);
+	} catch {
+		throw new UserError(
+			"Enter an ntfy topic name or an https:// URL of a topic.",
+		);
+	}
+	if (url.protocol !== "https:")
+		throw new UserError("The ntfy URL must start with https://.");
+	if (url.username || url.password)
+		throw new UserError(
+			"The ntfy URL must not contain a user name or password.",
+		);
+	const host = url.hostname.toLowerCase();
+	if (
+		host === "localhost" ||
+		host.endsWith(".localhost") ||
+		host.startsWith("[") ||
+		privateIpv4(host)
+	)
+		throw new UserError("The ntfy URL must point to a public server.");
+	if (url.pathname.length < 2 || url.search || url.hash)
+		throw new UserError(
+			"The ntfy URL must end with a topic, e.g. https://ntfy.sh/my-topic.",
+		);
+	return `${url.origin}${url.pathname}`;
+}
+
+/**
+ * NTFY_URL from the environment becomes the first user's own setting, once: from then on they
+ * change or clear it in the settings like everyone else. If NTFY_URL later changes and the user
+ * kept the copied value, the new value replaces it.
+ */
+export function adoptEnvNtfyUrl(db: Database, envUrl: string): boolean {
+	const url = envUrl.trim();
+	if (!url) return false;
+	const row = db
+		.query("SELECT value FROM settings WHERE key = 'ntfy_url_from_env'")
+		.get() as { value: string } | null;
+	if (row?.value === url) return false;
+	const first = getUser(db, 1);
+	if (!first) return false;
+	const untouched =
+		first.ntfy_url === null || (row !== null && first.ntfy_url === row.value);
+	db.transaction(() => {
+		if (untouched)
+			db.query("UPDATE users SET ntfy_url = ? WHERE id = 1").run(url);
+		db.query(
+			"INSERT INTO settings (key, value) VALUES ('ntfy_url_from_env', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+		).run(url);
+	})();
+	return untouched;
+}
+
 /** Per-user caps: a number overrides the default, null goes back to it, 0 means no cap. */
 export function setUserLimits(
 	db: Database,
@@ -169,6 +264,8 @@ export function setUserLimits(
 		dailySpendUsd?: number | null;
 		ntfyUrl?: string | null;
 	},
+	/** The installation's ntfy server (NTFY_URL), for bare topic names. */
+	ntfyServer?: string,
 ): User {
 	const user = getUser(db, id);
 	if (!user) throw new UserError("No such user.", 404);
@@ -178,13 +275,14 @@ export function setUserLimits(
 		limits.dailySpendUsd === undefined
 			? user.daily_spend_limit_usd
 			: limits.dailySpendUsd;
-	const ntfy = limits.ntfyUrl === undefined ? user.ntfy_url : limits.ntfyUrl;
+	const ntfy =
+		limits.ntfyUrl === undefined
+			? user.ntfy_url
+			: normalizeNtfyUrl(limits.ntfyUrl, ntfyServer);
 	if (notes !== null && !(Number.isInteger(notes) && notes >= 0))
 		throw new UserError("The daily note limit is a whole number ≥ 0.");
 	if (spend !== null && !(Number.isFinite(spend) && spend >= 0))
 		throw new UserError("The daily spend limit is a number ≥ 0.");
-	if (ntfy !== null && !/^https:\/\/[^\s]+$/.test(ntfy))
-		throw new UserError("The ntfy URL must start with https://.");
 	db.query(
 		"UPDATE users SET daily_note_limit = ?, daily_spend_limit_usd = ?, ntfy_url = ? WHERE id = ?",
 	).run(notes, spend, ntfy, id);

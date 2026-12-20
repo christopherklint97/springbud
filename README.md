@@ -367,8 +367,12 @@ cost is the seconds OpenRouter billed, or else the recording's length estimated 
 `STT_FALLBACK_USD_PER_MINUTE` (default 0.006). A transcript sent by the device costs nothing to
 transcribe. An admin can override
 both per user (0 means no cap). Past a cap new notes get `429 quota_exceeded` until the next day
-(`TIMEZONE`). Push notifications: `NTFY_URL` belongs to the first user; an admin can give others
-their own topic (`ntfyUrl`).
+(`TIMEZONE`). Push notifications go to each user's own ntfy topic, which they set under
+**Settings → Notifications** (a topic name, which goes to the installation's ntfy server, or the
+https URL of a topic). An admin can also set it for them. `NTFY_URL` is copied to the first user's
+settings once at start; after that they change or clear it like everyone else (if `NTFY_URL`
+changes later and they kept the copied value, the new one replaces it). `NTFY_TOKEN` is only sent
+to the `NTFY_URL` server.
 
 ### Configure targets
 
@@ -453,7 +457,8 @@ on the data of that device's user only.
 | `GET /v1/devices` · `DELETE /v1/devices/:id` | your paired devices                                       |
 | `POST /v1/devices/companion` `{name}`      | a new device and token for your own user (an Apple Watch paired through its iPhone); 201, same response as `/v1/pair`; 10 an hour per user |
 | `POST /v1/devices/push-token` `{token, environment, topic}` · `DELETE` | store or clear this device's APNs token (hex, 64–200 chars; `development`/`production`; the app's bundle id); 204. Reserved for push notifications from the Apple apps: nothing sends them yet |
-| `GET /v1/me`                               | this device, its user (name, admin) and today's usage and limits |
+| `GET /v1/me`                               | this device, its user (name, admin), today's usage and limits, and the user's `ntfyUrl` |
+| `PATCH /v1/me` `{ntfyUrl}`                 | set (topic name or https URL) or clear (`null`) the user's own ntfy topic |
 | `GET /v1/connections/agents`               | sign-in status of your agent CLIs                           |
 | `POST /v1/connections/agents/:cli/login` `{method}` · `GET` · `DELETE` | start (`claude`: `subscription` or `console`; `codex`), poll or cancel your CLI sign-in |
 | `POST /v1/connections/agents/:cli/login/code` `{code}` | paste the code back to the Claude CLI            |

@@ -17,12 +17,16 @@ import { createRunner } from "./targets/index.ts";
 import { launchFromEnv } from "./targets/runner.ts";
 import { UnixAccounts } from "./users/accounts.ts";
 import { restrictAgentEgress } from "./users/egress.ts";
-import { listUsers } from "./users/store.ts";
+import { adoptEnvNtfyUrl, listUsers } from "./users/store.ts";
 
 const env = loadEnv();
 const targets = loadTargets(env.TARGETS_FILE);
 const db = openDb(env.dbPath);
 ensureAudioDir(env.audioDir);
+
+// NTFY_URL becomes the first user's own setting (once; README, Household).
+if (adoptEnvNtfyUrl(db, env.NTFY_URL))
+	log.info("NTFY_URL copied to the first user's settings");
 
 // Each user's agent account (Unix account, home, workspace), from the uids in the database.
 const launch = launchFromEnv(env);

@@ -50,6 +50,7 @@ const state = {
 	connected: false,
 	isAdmin: false,
 	me: null as Me | null,
+	ntfyUrl: null as string | null,
 	openConnections: false,
 	openUsers: false,
 };
@@ -406,6 +407,44 @@ function modeLabel(mode: string): string {
 	);
 }
 
+/** The user's own push notifications: an ntfy topic name or URL. */
+function notificationsView(): HTMLElement {
+	const input = h("input", {
+		id: "ntfy-url",
+		type: "text",
+		inputmode: "url",
+		autocomplete: "off",
+		spellcheck: "false",
+		maxlength: "300",
+		placeholder: t.ntfyPlaceholder,
+		value: state.ntfyUrl ?? "",
+	});
+	const status = h("p", { class: "muted", "aria-live": "polite" });
+	const save = async () => {
+		try {
+			const res = await api<{ ntfyUrl: string | null }>("/v1/me", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ ntfyUrl: input.value.trim() || null }),
+			});
+			state.ntfyUrl = res.ntfyUrl;
+			input.value = res.ntfyUrl ?? "";
+			status.textContent = res.ntfyUrl ? t.ntfySaved : t.ntfyOff;
+		} catch (err) {
+			status.textContent = (err as Error).message;
+		}
+	};
+	return h(
+		"div",
+		{ class: "target", id: "notifications" },
+		h("strong", {}, t.ntfyTitle),
+		h("p", { class: "muted" }, t.ntfyHelp),
+		h("label", {}, t.ntfyLabel, input),
+		h("button", { type: "button", onclick: save }, t.save),
+		status,
+	);
+}
+
 function renderSettings(): void {
 	const box = $("#targets");
 	if (!box) return;
@@ -676,6 +715,7 @@ function mainView(): HTMLElement {
 			{ class: "settings" },
 			h("summary", {}, t.settings),
 			h("div", { id: "targets" }),
+			notificationsView(),
 			h(
 				"button",
 				{
@@ -737,8 +777,13 @@ async function start(): Promise<void> {
 	render();
 	if (!state.token) return;
 	try {
-		const me = await api<{ user?: Me; isAdmin?: boolean }>("/v1/me");
+		const me = await api<{
+			user?: Me;
+			isAdmin?: boolean;
+			ntfyUrl?: string | null;
+		}>("/v1/me");
 		state.me = me.user ?? null;
+		state.ntfyUrl = me.ntfyUrl ?? null;
 		state.isAdmin = Boolean(me.user?.isAdmin ?? me.isAdmin);
 		render();
 		// Back from an app's sign-in page: show the result and the connections screen.
