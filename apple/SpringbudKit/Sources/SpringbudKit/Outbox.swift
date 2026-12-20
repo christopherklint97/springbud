@@ -285,10 +285,12 @@ public actor Outbox {
 
     // MARK: Uploading
 
-    /// Marks up to `limit` due items as uploading and returns them.
-    public func claimDue(limit: Int = 4) throws -> [OutboxItem] {
+    /// Marks up to `limit` items due by `until` (default: now) as uploading and returns them.
+    /// An uploader that can start a request later (a background `URLSession` task with an
+    /// `earliestBeginDate`) claims with a later `until` and honours each item's `nextAttemptAt`.
+    public func claimDue(limit: Int = 4, until: Date? = nil) throws -> [OutboxItem] {
         ensureLoaded()
-        let t = now()
+        let t = until ?? now()
         var claimed: [OutboxItem] = []
         for i in items.indices where claimed.count < limit {
             guard items[i].state == .pending, (items[i].nextAttemptAt ?? .distantPast) <= t else { continue }

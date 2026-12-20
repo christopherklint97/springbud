@@ -5,14 +5,14 @@
 # Usage: apple/scripts/screenshots.sh <derived data dir> <output dir>
 set -euo pipefail
 
-dd=$1
+dd=$(cd "$1" && pwd)
 out=$2
 mkdir -p "$out"
 products="$dd/Build/Products"
 ios_app="$products/Debug-iphonesimulator/Springbud.app"
-watch_app="$products/Debug-watchsimulator/Springbud.app"
-ios_id=$(defaults read "$ios_app/Info.plist" CFBundleIdentifier)
-watch_id=$(defaults read "$watch_app/Info.plist" CFBundleIdentifier)
+watch_app="$products/Debug-watchsimulator/SpringbudWatch.app"
+bundle_id() { /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$1/Info.plist"; }
+ios_id=$(bundle_id "$ios_app")
 
 # The newest runtime's device with this exact name.
 device() {
@@ -57,7 +57,7 @@ xcrun simctl status_bar "$ios_dev" override --time 9:41 --batteryState charged -
 	--cellularBars 4 --wifiBars 3 || true
 xcrun simctl install "$ios_dev" "$ios_app"
 for lang in en sv; do
-	for screen in ${IOS_SCREENS:-onboarding idle recording status history approval connections privacy}; do
+	for screen in ${IOS_SCREENS:-onboarding idle recording status history approval privacy}; do
 		shoot "$ios_dev" "$ios_id" "$lang" "$screen" "$out/iphone-$lang-$screen.png"
 	done
 done
@@ -65,6 +65,7 @@ done
 if [ -n "$watch_dev" ] && [ -d "$watch_app" ]; then
 	echo "Watch ($watch_dev)"
 	boot "$watch_dev"
+	watch_id=$(bundle_id "$watch_app")
 	xcrun simctl install "$watch_dev" "$watch_app"
 	for lang in en sv; do
 		for screen in ${WATCH_SCREENS:-idle recording status history}; do

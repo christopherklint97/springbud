@@ -77,6 +77,20 @@ import Testing
         #expect(try await outbox.claimDue().count == 1)
     }
 
+    @Test func claimingAheadIncludesItemsWaitingForTheirRetry() async throws {
+        let outbox = makeOutbox()
+        let item = try await outbox.enqueue(audio: makeAudio(in: dir), durationMs: 1000, source: .phone)
+        _ = try await outbox.claimDue()
+        try await outbox.complete(item.id, outcome: .retryable(reason: "offline", retryAfter: nil))
+        #expect(try await outbox.claimDue().isEmpty)
+        // A background session task can be scheduled now, to begin at `nextAttemptAt`.
+        let ahead = try await outbox.claimDue(until: .distantFuture)
+        #expect(ahead.map(\.id) == [item.id])
+        #expect(ahead.first?.nextAttemptAt == clock.now.addingTimeInterval(10))
+        let entry = Timeline.merge(outbox: await outbox.all(), notes: [], now: clock.now).first
+        #expect(entry?.status == .queued, "scheduled for later reads as waiting, not sending")
+    }
+
     @Test func unauthorizedPausesUntilPairedAgain() async throws {
         let outbox = makeOutbox()
         let item = try await outbox.enqueue(audio: makeAudio(in: dir), durationMs: 1000, source: .phone)

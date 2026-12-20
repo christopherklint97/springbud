@@ -53,7 +53,7 @@ public struct TimelineEntry: Sendable, Identifiable, Equatable {
 public enum Timeline {
     /// Merges the outbox with the server's notes, newest first. A server note wins over the
     /// outbox item it came from.
-    public static func merge(outbox: [OutboxItem], notes: [Note]) -> [TimelineEntry] {
+    public static func merge(outbox: [OutboxItem], notes: [Note], now: Date = Date()) -> [TimelineEntry] {
         var entries: [TimelineEntry] = []
         let byServerID = Dictionary(
             outbox.compactMap { item in item.serverNoteID.map { ($0, item) } },
@@ -75,7 +75,7 @@ public enum Timeline {
             let status: DisplayStatus
             switch item.state {
             case .pending: status = .queued
-            case .uploading: status = .sending
+            case .uploading: status = (item.nextAttemptAt ?? .distantPast) > now ? .queued : .sending
             case .sent: status = .sent
             case .relayed: status = .relayed
             case .rejected: status = .failed
