@@ -37,6 +37,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Notifications.registerCategories()
         guard AppModel.shared.demo == nil else { return true }
         WatchBridge.shared.activate()
+        RecordingActivityController.shared.attach(to: AppModel.shared)
         PushRegistration.registerIfEnabled()
         Task { await AppModel.shared.uploader.pump() }
         return true

@@ -1,0 +1,56 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "Record a note in ${applicationName}": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spela in en anteckning i ${applicationName}"
+          }
+        }
+      }
+    },
+    "Send a note to ${applicationName}": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skicka en anteckning till ${applicationName}"
+          }
+        }
+      }
+    },
+    "Take a note with ${applicationName}": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gör en anteckning med ${applicationName}"
+          }
+        }
+      }
+    },
+    "Talk to ${applicationName}": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prata med ${applicationName}"
+          }
+        }
+      }
+    },
+    "Tell ${applicationName}": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Säg till ${applicationName}"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

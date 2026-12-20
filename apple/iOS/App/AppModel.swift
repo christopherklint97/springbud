@@ -235,6 +235,18 @@ final class AppModel {
         }
     }
 
+    /// Queues a typed note (Siri, Shortcuts). False when not paired.
+    func sendText(_ text: String) async -> Bool {
+        guard credentials.state != nil else { return false }
+        do {
+            try await outbox.enqueue(audio: nil, durationMs: nil, transcript: text, source: .siri)
+            await uploader?.pump()
+            return true
+        } catch {
+            return false
+        }
+    }
+
     // MARK: Uploads
 
     private func uploadFinished(_ id: String, _ outcome: UploadOutcome) async {

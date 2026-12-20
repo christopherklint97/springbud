@@ -444,6 +444,16 @@
         }
       }
     },
+    "Note": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Anteckning"
+          }
+        }
+      }
+    },
     "Note not found": {
       "localizations": {
         "sv": {
@@ -534,6 +544,16 @@
         }
       }
     },
+    "Open Springbud to record.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Öppna Springbud för att spela in."
+          }
+        }
+      }
+    },
     "Or type the address and code": {
       "localizations": {
         "sv": {
@@ -550,6 +570,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Parkoppla"
+          }
+        }
+      }
+    },
+    "Pair Springbud with your server first.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Parkoppla Springbud med din server först."
           }
         }
       }
@@ -724,6 +754,16 @@
         }
       }
     },
+    "Records a voice note and sends it to your Springbud server.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Spelar in en röstanteckning och skickar den till din Springbud-server."
+          }
+        }
+      }
+    },
     "Reject": {
       "localizations": {
         "sv": {
@@ -794,6 +834,16 @@
         }
       }
     },
+    "Send a note": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skicka en anteckning"
+          }
+        }
+      }
+    },
     "Send again": {
       "localizations": {
         "sv": {
@@ -840,6 +890,26 @@
           "stringUnit": {
             "state": "translated",
             "value": "Skickar"
+          }
+        }
+      }
+    },
+    "Sending it to Springbud.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skickar den till Springbud."
+          }
+        }
+      }
+    },
+    "Sends a text note to your Springbud server.": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skickar en textanteckning till din Springbud-server."
           }
         }
       }
@@ -1020,6 +1090,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Stoppa och skicka"
+          }
+        }
+      }
+    },
+    "Stop recording": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stoppa inspelningen"
           }
         }
       }
@@ -1290,6 +1370,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "Väntar på att skickas"
+          }
+        }
+      }
+    },
+    "What should I send?": {
+      "localizations": {
+        "sv": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vad ska jag skicka?"
           }
         }
       }
