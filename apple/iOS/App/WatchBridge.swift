@@ -28,6 +28,7 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         guard let session, session.activationState == .activated, session.isWatchAppInstalled else { return }
         Task { @MainActor in
             let message = await WatchCredentials.message(verify: verify).dictionary
+            let session = WCSession.default
             try? session.updateApplicationContext(message)
             if session.isReachable {
                 session.sendMessage(message, replyHandler: nil, errorHandler: nil)
