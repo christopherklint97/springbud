@@ -15,6 +15,7 @@ export function createRunner(
 	const timeoutMs = env.AGENT_TIMEOUT_SECONDS * 1000;
 	const common = {
 		agentHome: env.AGENT_HOME,
+		runAs: env.AGENT_USER || undefined,
 		timeZone: env.TIMEZONE,
 		timeoutMs,
 	};

@@ -9,6 +9,7 @@ import {
 	type RunSpec,
 	runProcess,
 	type TargetRunner,
+	validSessionRef,
 } from "./runner.ts";
 
 /**
@@ -80,6 +81,7 @@ export class CodexRunner implements TargetRunner {
 			agentHome: string;
 			timeZone: string;
 			timeoutMs: number;
+			runAs?: string;
 			run?: (spec: RunSpec) => Promise<RunResult>;
 		},
 	) {}
@@ -93,12 +95,13 @@ export class CodexRunner implements TargetRunner {
 			stdin: agentPrompt(input),
 			timeoutMs:
 				(this.target.timeoutSeconds ?? 0) * 1000 || this.opts.timeoutMs,
+			runAs: this.opts.runAs,
 		};
 	}
 
 	async run(input: HandoffInput): Promise<HandoffOutput> {
 		const exec = this.opts.run ?? runProcess;
-		let threadId = input.conversation.sessionRef;
+		let threadId = validSessionRef(input.conversation.sessionRef);
 		let res = await exec(this.spec(input, threadId));
 		let parsed = parseCodexOutput(res.stdout);
 		// A thread that no longer exists: start a new one instead of failing the note.
@@ -115,7 +118,7 @@ export class CodexRunner implements TargetRunner {
 		}
 		return {
 			output: parsed.text.trim(),
-			sessionRef: parsed.threadId ?? threadId,
+			sessionRef: validSessionRef(parsed.threadId) ?? threadId,
 		};
 	}
 }

@@ -350,19 +350,21 @@ export function createApp(d: AppDeps) {
 						cleanup();
 					}
 				};
+				// A revoked token ends the stream before anything else is sent on it.
+				const close = () => {
+					cleanup();
+					try {
+						controller.close();
+					} catch {}
+				};
+				const valid = () => authenticate(d.db, token, now()) !== null;
 				send("retry: 3000\n: connected\n\n");
 				const unsubscribe = d.events.subscribe((note) => {
+					if (!valid()) return close();
 					send(`event: note\ndata: ${JSON.stringify(note)}\n\n`);
 				});
 				const beat = setInterval(() => {
-					// A revoked token ends the stream at the next heartbeat.
-					if (!authenticate(d.db, token, now())) {
-						cleanup();
-						try {
-							controller.close();
-						} catch {}
-						return;
-					}
+					if (!valid()) return close();
 					send(": ping\n\n");
 				}, 15_000);
 				cleanup = () => {

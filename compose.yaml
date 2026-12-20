@@ -17,9 +17,9 @@ services:
       PORT: "3310"
     network_mode: host
     volumes:
-      - ./data:/data # database and audio
-      - ./agent-home:/agent-home # the CLIs' own sign-in and sessions (yours, never read by the server)
-      - ./workspace:/workspace # working directories of the CLI targets
+      - ./data:/data # database and audio (uid 1000, the server)
+      - ./agent-home:/agent-home # the CLIs' own sign-in and sessions (uid 1001, never read by the server)
+      - ./workspace:/workspace # working directories of the CLI targets (uid 1001)
       - ./config:/config:ro # targets.yaml (and an optional MCP config)
     cpus: "1.5"
     mem_limit: 1280m

@@ -29,7 +29,49 @@ export type RunSpec = {
 	env: Record<string, string>;
 	stdin: string;
 	timeoutMs: number;
+	/** Run as this user (via sudo) instead of the server's own user. */
+	runAs?: string;
 };
+
+/** Session and thread ids read back from a CLI go into argv: never let one look like a flag. */
+const SESSION_REF = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+export function validSessionRef(ref: string | null | undefined): string | null {
+	return ref && SESSION_REF.test(ref) ? ref : null;
+}
+
+/**
+ * The command line and environment to spawn. With runAs, the CLI runs as that user through
+ * sudo, so it cannot read the server's files, environment or memory (and the server cannot
+ * read the CLI's sign-in). The child environment is set with `env -i` and contains no secrets;
+ * `timeout` inside the sudo session stops the run even if sudo itself is killed.
+ */
+export function commandFor(spec: RunSpec): {
+	argv: string[];
+	env: Record<string, string>;
+} {
+	if (!spec.runAs) return { argv: [spec.bin, ...spec.args], env: spec.env };
+	const seconds = Math.max(1, Math.ceil(spec.timeoutMs / 1000));
+	return {
+		argv: [
+			"sudo",
+			"-n",
+			"-u",
+			spec.runAs,
+			"--",
+			"/usr/bin/env",
+			"-i",
+			...Object.entries(spec.env).map(([k, v]) => `${k}=${v}`),
+			"timeout",
+			"-k",
+			"5",
+			String(seconds),
+			spec.bin,
+			...spec.args,
+		],
+		env: { PATH: "/usr/bin:/bin" },
+	};
+}
 
 export type RunResult = {
 	code: number | null;
@@ -97,9 +139,10 @@ async function readCapped(stream: ReadableStream<Uint8Array>): Promise<string> {
 
 /** Runs a CLI with a hard timeout (TERM, then KILL after 5 s). */
 export async function runProcess(spec: RunSpec): Promise<RunResult> {
-	const proc = Bun.spawn([spec.bin, ...spec.args], {
+	const { argv, env } = commandFor(spec);
+	const proc = Bun.spawn(argv, {
 		cwd: spec.cwd,
-		env: spec.env,
+		env,
 		stdin: "pipe",
 		stdout: "pipe",
 		stderr: "pipe",

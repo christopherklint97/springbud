@@ -204,6 +204,32 @@ describe("risky intents need approval", () => {
 		expect(h.runner.inputs).toHaveLength(1);
 	});
 
+	test("approve works only on a note waiting for approval", async () => {
+		const h = harness();
+		const id = await addNote(h, { transcript: "x" });
+		transition(h.db, id, "routing");
+		expect(() => h.pipeline.approve(id)).toThrow(TransitionError);
+		expect(getNote(h.db, id)?.status).toBe("routing");
+		expect(h.runner.inputs).toHaveLength(0);
+	});
+
+	test("a retried note is routed afresh", async () => {
+		const h = harness();
+		h.model.route = risky("none", "Tänd lampan");
+		h.runner.fail = "HTTP 500";
+		const id = await addNote(h, { transcript: "Tänd lampan" });
+		h.pipeline.enqueue(id);
+		await h.pipeline.idle();
+		expect(getNote(h.db, id)?.target_id).toBe("home");
+		h.pipeline.stop();
+		h.pipeline.retry(id);
+		const note = getNote(h.db, id);
+		expect(note?.status).toBe("queued");
+		expect(note?.target_id).toBeNull();
+		expect(note?.instruction).toBeNull();
+		expect(note?.risk).toBeNull();
+	});
+
 	test("reject ends the note without running the target", async () => {
 		const h = harness();
 		h.model.route = risky("spends_money", "Betala elräkningen");

@@ -124,6 +124,11 @@ const envSchema = z.object({
 	DATA_DIR: z.string().default("./data"),
 	TARGETS_FILE: z.string().default("/config/targets.yaml"),
 	AGENT_HOME: z.string().default("/agent-home"),
+	// The image runs the agent CLIs as this separate user; empty runs them as the server's user.
+	AGENT_USER: z
+		.string()
+		.regex(/^([a-z_][a-z0-9_-]{0,31})?$/)
+		.default(""),
 	TIMEZONE: z.string().default("Europe/Stockholm"),
 
 	OPENROUTER_API_KEY: z.string().default(""),
