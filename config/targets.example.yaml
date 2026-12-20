@@ -27,8 +27,10 @@ targets:
     allowedTools:
       - mcp__grocery__add_item
       - mcp__grocery__list_items
-    # Optional: only these MCP servers (otherwise each user's own `claude mcp add` config is used).
-    # The file is shared by every user of this target: put no personal credentials in it.
+    # Optional: the installation's default MCP servers, used with --strict-mcp-config (otherwise
+    # each user's own `claude mcp add` config is used). The file is shared by every user of this
+    # target: put no personal credentials in it. Each user adds their own remote servers (with
+    # their tokens) on top of it in the web recorder or with PUT /v1/targets/<id>/mcp.
     # mcpConfig: /config/mcp.json
     # Off by default; each one widens what a voice note can make the agent do.
     allowBash: false

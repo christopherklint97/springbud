@@ -325,6 +325,18 @@ describe("the API", () => {
 				.get(b.user.id),
 		).toEqual({ n: 0 });
 	});
+
+	test("the rows also go with the user through the foreign key", async () => {
+		const { h, b } = household();
+		await api(h, b.token, "/v1/targets/assistant/mcp", {
+			method: "PUT",
+			json: own,
+		});
+		h.db.query("DELETE FROM users WHERE id = ?").run(b.user.id);
+		expect(h.db.query("SELECT COUNT(*) AS n FROM mcp_overrides").get()).toEqual(
+			{ n: 0 },
+		);
+	});
 });
 
 describe("runs", () => {
