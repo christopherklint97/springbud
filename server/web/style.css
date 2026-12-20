@@ -426,3 +426,9 @@ button.danger-inline {
 	background: #fff;
 	border-radius: 0.5rem;
 }
+
+.match-code {
+	font-family: ui-monospace, monospace;
+	font-size: 1.2em;
+	letter-spacing: 0.15em;
+}
