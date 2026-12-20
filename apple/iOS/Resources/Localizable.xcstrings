@@ -541,12 +541,12 @@
         }
       }
     },
-    "Or type it: server address": {
+    "Or type the address and code": {
       "localizations": {
         "sv": {
           "stringUnit": {
             "state": "translated",
-            "value": "Eller skriv in den: serveradress"
+            "value": "Eller skriv in adress och kod"
           }
         }
       }
@@ -576,7 +576,7 @@
         "sv": {
           "stringUnit": {
             "state": "translated",
-            "value": "Parkoppla med din server"
+            "value": "Parkoppla servern"
           }
         }
       }

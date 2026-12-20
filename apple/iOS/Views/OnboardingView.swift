@@ -89,7 +89,7 @@ private struct PairStep: View {
                     .onSubmit { focus = .code }
                     .accessibilityLabel(Text("Server address"))
             } header: {
-                Text("Or type it: server address")
+                Text("Or type the address and code")
             } footer: {
                 Text("The address of the Springbud server you run, for example https://springbud.example.com.")
             }
