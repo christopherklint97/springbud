@@ -157,7 +157,10 @@ const envSchema = z.object({
 	MAX_CONCURRENT_RUNS: z.coerce.number().int().min(1).max(8).default(2),
 	/** Per-user daily caps; admins can override them per user. 0 = no cap. */
 	DAILY_NOTE_LIMIT: z.coerce.number().int().min(0).default(100),
-	/** Estimated OpenRouter spend (transcription, routing, summaries) per user and day, in USD. */
+	/**
+	 * OpenRouter spend per user and day, in USD: transcription, routing and summaries, as reported
+	 * by OpenRouter (the fallback transcription is estimated when it reports no cost).
+	 */
 	DAILY_SPEND_LIMIT_USD: z.coerce.number().min(0).default(1),
 	TIMEZONE: z.string().default("Europe/Stockholm"),
 
@@ -169,6 +172,11 @@ const envSchema = z.object({
 	SUMMARY_MODEL: z.string().default(""),
 	STT_MODEL: z.string().default("google/gemini-3.1-flash-lite"),
 	STT_FALLBACK_MODEL: z.string().default("openai/gpt-transcribe"),
+	/**
+	 * Price of the fallback speech-to-text model per minute of audio, in USD: counts toward the
+	 * daily spend when OpenRouter reports no cost for a transcription.
+	 */
+	STT_FALLBACK_USD_PER_MINUTE: z.coerce.number().min(0).default(0.006),
 
 	MAX_AUDIO_BYTES: z.coerce
 		.number()

@@ -30,6 +30,15 @@ export type ChatResult = {
 	costUsd?: number;
 };
 
+/** A speech-to-text answer with the usage OpenRouter reported for it (when it did). */
+export type TranscriptionResult = {
+	text: string;
+	/** The cost OpenRouter reported (usage.cost), in USD. */
+	costUsd?: number;
+	/** The billed audio length, when usage is reported in seconds (usage.seconds). */
+	seconds?: number;
+};
+
 /** The single interface the router and transcriber use, so tests can swap in a fake. */
 export interface ModelClient {
 	chat(opts: {
@@ -46,7 +55,7 @@ export interface ModelClient {
 		format: string;
 		language?: string;
 		timeoutMs?: number;
-	}): Promise<string>;
+	}): Promise<TranscriptionResult>;
 }
 
 export class NotConfiguredError extends Error {}
@@ -114,7 +123,7 @@ export class OpenRouterClient implements ModelClient {
 
 	async transcribe(
 		opts: Parameters<ModelClient["transcribe"]>[0],
-	): Promise<string> {
+	): Promise<TranscriptionResult> {
 		const res = await fetch(
 			`${this.env.OPENROUTER_BASE_URL}/audio/transcriptions`,
 			{
@@ -134,8 +143,17 @@ export class OpenRouterClient implements ModelClient {
 			throw new Error(
 				`transcription HTTP ${res.status}: ${await errorText(res)}`,
 			);
-		const data = (await res.json()) as { text?: string };
-		return (data.text ?? "").trim();
+		const data = (await res.json()) as {
+			text?: string;
+			usage?: { cost?: number; seconds?: number };
+		};
+		const num = (v: unknown) =>
+			typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined;
+		return {
+			text: (data.text ?? "").trim(),
+			costUsd: num(data.usage?.cost),
+			seconds: num(data.usage?.seconds),
+		};
 	}
 }
 

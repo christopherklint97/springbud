@@ -12,6 +12,8 @@ import {
 	TransitionError,
 	transition,
 } from "../src/notes/store.ts";
+import { transcriptionCostUsd } from "../src/stt/transcribe.ts";
+import { usageOn } from "../src/users/data.ts";
 import {
 	fakeM4a,
 	type Harness,
@@ -300,5 +302,72 @@ describe("risky intents need approval", () => {
 		const user = h.model.calls.at(-1)?.user ?? "";
 		expect(user.match(/<\/voice_note>/g)).toHaveLength(1);
 		expect(user.endsWith("</voice_note>")).toBe(true);
+	});
+});
+
+describe("transcription spend", () => {
+	const day = (h: Harness) => new Date(h.clock.now).toISOString().slice(0, 10);
+	const spent = (h: Harness) => usageOn(h.db, 1, day(h)).costUsd;
+
+	test("the audio model's reported cost counts toward the user's day", async () => {
+		const h = harness();
+		h.model.transcribeCostUsd = 0.004;
+		const id = await addNote(h, { audio: true });
+		h.pipeline.enqueue(id);
+		await h.pipeline.idle();
+		expect(getNote(h.db, id)?.transcript).toBe(
+			"Lägg till smör på inköpslistan",
+		);
+		expect(spent(h)).toBeCloseTo(0.004);
+	});
+
+	test("the fallback's reported cost counts when it reports one", async () => {
+		const h = harness();
+		h.model.transcribeFails = true;
+		h.model.fallbackUsage = { costUsd: 0.003, seconds: 50 };
+		const id = await addNote(h, { audio: true });
+		h.pipeline.enqueue(id);
+		await h.pipeline.idle();
+		expect(spent(h)).toBeCloseTo(0.003);
+	});
+
+	test("the fallback's reported seconds are priced per minute", async () => {
+		const h = harness({ env: { STT_FALLBACK_USD_PER_MINUTE: "0.01" } });
+		h.model.transcribeFails = true;
+		h.model.fallbackUsage = { seconds: 30 };
+		const id = await addNote(h, { audio: true });
+		h.pipeline.enqueue(id);
+		await h.pipeline.idle();
+		expect(spent(h)).toBeCloseTo(0.005);
+	});
+
+	test("without usage the fallback is estimated from the audio size", async () => {
+		const h = harness({ env: { STT_FALLBACK_USD_PER_MINUTE: "0.06" } });
+		h.model.transcribeFails = true;
+		const id = await addNote(h, { audio: true });
+		h.pipeline.enqueue(id);
+		await h.pipeline.idle();
+		expect(spent(h)).toBeGreaterThan(0);
+		expect(spent(h)).toBeCloseTo(
+			transcriptionCostUsd(h.env, {}, fakeM4a().byteLength),
+		);
+	});
+
+	test("a client transcript costs no transcription", async () => {
+		const h = harness();
+		h.model.transcribeCostUsd = 0.004;
+		const id = await addNote(h, { transcript: "Hej" });
+		h.pipeline.enqueue(id);
+		await h.pipeline.idle();
+		expect(spent(h)).toBe(0);
+	});
+
+	test("the size estimate is capped at the longest allowed recording", () => {
+		const env = { STT_FALLBACK_USD_PER_MINUTE: 0.006, MAX_AUDIO_SECONDS: 120 };
+		// 16 kbit/s: 2 kB is one second.
+		expect(transcriptionCostUsd(env, {}, 2000)).toBeCloseTo(0.006 / 60);
+		expect(transcriptionCostUsd(env, {}, 50_000_000)).toBeCloseTo(0.012);
+		expect(transcriptionCostUsd(env, { seconds: 600 }, 1)).toBeCloseTo(0.06);
+		expect(transcriptionCostUsd(env, { costUsd: 0 }, 50_000_000)).toBe(0);
 	});
 });

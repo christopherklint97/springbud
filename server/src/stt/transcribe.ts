@@ -1,6 +1,6 @@
 import type { Env } from "../config.ts";
 import { log } from "../log.ts";
-import type { ModelClient } from "../router/openrouter.ts";
+import type { ModelClient, TranscriptionResult } from "../router/openrouter.ts";
 
 const INSTRUCTIONS = [
 	"Transcribe the voice note word for word in the language spoken. It is usually Swedish or English and may mix both.",
@@ -48,11 +48,43 @@ export async function transcribe(
 			model: env.STT_MODEL,
 			error: (err as Error).message,
 		});
-		return client.transcribe({
+		const res = await client.transcribe({
 			model: env.STT_FALLBACK_MODEL,
 			audioBase64: data,
 			format,
 			language: languageHint ?? undefined,
 		});
+		return res.text;
 	}
+}
+
+/** Assumed bitrate when only the audio's size is known: low, so the length is overestimated. */
+const MIN_AUDIO_BITS_PER_SECOND = 16_000;
+
+/**
+ * The cost of one plain speech-to-text call (the fallback endpoint), for the user's daily spend.
+ * The audio chat model reports its cost like every chat call; the transcription endpoint may not.
+ * In order: the cost OpenRouter reported; else the seconds it reported times
+ * STT_FALLBACK_USD_PER_MINUTE; else the audio length estimated from its size at 16 kbit/s
+ * (an overestimate for real recordings), capped at MAX_AUDIO_SECONDS, times that price.
+ */
+export function transcriptionCostUsd(
+	env: Pick<Env, "STT_FALLBACK_USD_PER_MINUTE" | "MAX_AUDIO_SECONDS">,
+	res: Pick<TranscriptionResult, "costUsd" | "seconds">,
+	audioBytes: number,
+): number {
+	if (res.costUsd !== undefined) return res.costUsd;
+	const seconds =
+		res.seconds ??
+		Math.min(
+			env.MAX_AUDIO_SECONDS,
+			(audioBytes * 8) / MIN_AUDIO_BITS_PER_SECOND,
+		);
+	return (seconds / 60) * env.STT_FALLBACK_USD_PER_MINUTE;
+}
+
+/** Bytes of base64 data, without decoding it. */
+export function base64Bytes(b64: string): number {
+	const pad = b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0;
+	return Math.floor((b64.length * 3) / 4) - pad;
 }
