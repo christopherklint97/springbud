@@ -126,13 +126,14 @@ struct NoteDetailView: View {
                 Button {
                     run(.approve, note.id)
                 } label: {
-                    Label("Approve", systemImage: "checkmark").frame(maxWidth: .infinity)
+                    // In a list, icons take the accent colour, which vanishes on the green button.
+                    Label("Approve", systemImage: "checkmark").foregroundStyle(.white).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 Button(role: .destructive) {
                     run(.reject, note.id)
                 } label: {
-                    Label("Reject", systemImage: "xmark").frame(maxWidth: .infinity)
+                    Label("Reject", systemImage: "xmark").foregroundStyle(.red).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
             }

@@ -68,6 +68,7 @@ private struct PairStep: View {
                     scanning = true
                 } label: {
                     Label("Scan pairing QR code", systemImage: "qrcode.viewfinder")
+                        .foregroundStyle(.white) // in a list the icon would take the accent colour
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
