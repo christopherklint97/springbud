@@ -9,7 +9,7 @@ import Foundation
 /// shows while it records. If the system won't let the app start recording from where it was
 /// invoked (for example on some locked-device paths), it asks to continue in the app, which opens
 /// straight into recording.
-struct RecordNoteIntent: AudioRecordingIntent, ForegroundContinuableIntent {
+struct RecordNoteIntent: AudioRecordingIntent {
     static let title: LocalizedStringResource = "Record a note"
     static let description = IntentDescription("Records a voice note and sends it to your Springbud server.")
 
@@ -37,3 +37,8 @@ struct StopRecordingIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+#if !WIDGET_EXTENSION
+// Not available in app extensions; the widget extension only needs the intent's type.
+extension RecordNoteIntent: ForegroundContinuableIntent {}
+#endif
