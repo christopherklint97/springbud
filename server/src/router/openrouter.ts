@@ -2,7 +2,8 @@ import type { Env } from "../config.ts";
 
 export type ChatMessage =
 	| { role: "system" | "user"; content: string | ContentPart[] }
-	| { role: "assistant"; content: string | null; tool_calls?: ToolCall[] };
+	| { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
+	| { role: "tool"; tool_call_id: string; content: string };
 
 export type ContentPart =
 	| { type: "text"; text: string }

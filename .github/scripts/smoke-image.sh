@@ -28,6 +28,7 @@ chmod 777 "$work/data"
 echo "== start"
 docker run -d --name "$name" -p 127.0.0.1:3310:3310 \
 	-e HOST=0.0.0.0 -e PUBLIC_URL=http://127.0.0.1:3310 -e WEBHOOK_SECRET_HOME=smoke \
+	-e SECRETS_KEY="$(openssl rand -hex 32)" \
 	-v "$work/data:/data" -v "$work/config:/config:ro" "$image" >/dev/null
 for _ in $(seq 1 30); do
 	curl -sf http://127.0.0.1:3310/healthz >/dev/null && break
@@ -69,12 +70,22 @@ done
 grep -q '"url":"https://claude.ai/' <<<"$login" || fail "no sign-in link: $(sed 's/"url":"[^"]*"/"url":"…"/' <<<"$login")"
 curl -sf -X DELETE -H "$auth" http://127.0.0.1:3310/v1/connections/agents/claude/login | grep -q '"state":"cancelled"' || fail "cancel sign-in"
 
+echo "== connected apps"
+apps=$(curl -sf -H "$auth" http://127.0.0.1:3310/v1/apps/presets)
+grep -q '"id":"familjen"' <<<"$apps" || fail "app presets: $apps"
+curl -sf -H "$auth" http://127.0.0.1:3310/v1/apps | grep -q '"apps":\[\]' || fail "apps list"
+[ "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:3310/oauth/callback?code=x&state=unknown')" = 302 ] || fail "oauth callback"
+[ "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3310/oauth/callback)" = 400 ] || fail "oauth callback without state"
+# The agents' endpoint listens on loopback inside the container and wants a run token.
+proxy=$(docker exec "$name" bun -e 'const r = await fetch("http://127.0.0.1:3311/mcp", {method: "POST", body: "{}"}); console.log(r.status)')
+[ "$proxy" = 401 ] || fail "apps proxy without a token returned $proxy"
+
 echo "== agent isolation"
 # The server starts the CLIs as the agent user; the agent user cannot see the server's
 # environment (secrets) or database, and the server cannot read the CLIs' home.
 [ "$(docker exec "$name" sudo -n -u agent id -un)" = agent ] || fail "sudo to agent"
 docker exec "$name" claude --version >/dev/null || fail "claude via wrapper"
-leaked=$(docker exec "$name" sudo -n -u agent sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^WEBHOOK_SECRET_HOME=' || true)
+leaked=$(docker exec "$name" sudo -n -u agent sh -c 'cat /proc/[0-9]*/environ 2>/dev/null' | tr '\0' '\n' | grep -c '^\(WEBHOOK_SECRET_HOME\|SECRETS_KEY\)=' || true)
 [ "$leaked" = 0 ] || fail "agent user can read the server environment"
 if docker exec "$name" sudo -n -u agent cat /data/springbud.db >/dev/null 2>&1; then fail "agent user can read the database"; fi
 if docker exec "$name" ls /agent-home >/dev/null 2>&1; then fail "server user can read the agent home"; fi

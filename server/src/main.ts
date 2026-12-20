@@ -1,5 +1,8 @@
 import { join } from "node:path";
 import pkg from "../package.json" with { type: "json" };
+import { SecretBox } from "./apps/crypto.ts";
+import { AppGateway } from "./apps/gateway.ts";
+import { createProxy } from "./apps/proxy.ts";
 import { loadEnv, loadTargets } from "./config.ts";
 import { AgentConnections } from "./connections/agents.ts";
 import { openDb } from "./db.ts";
@@ -20,6 +23,16 @@ ensureAudioDir(env.audioDir);
 const events = new NoteEvents();
 const client = new OpenRouterClient(env);
 const runners = new Map(targets.map((t) => [t.id, createRunner(t, env)]));
+const proxyHost = "127.0.0.1";
+const apps = new AppGateway({
+	db,
+	box: SecretBox.fromEnv(env.SECRETS_KEY),
+	publicUrl: env.PUBLIC_URL,
+	targets: targets.filter((t) => t.kind !== "webhook").map((t) => t.id),
+	proxyUrl: `http://${proxyHost}:${env.APPS_PROXY_PORT}/mcp`,
+	source: process.env,
+	allowHttp: env.APPS_ALLOW_HTTP,
+});
 const pipeline = new Pipeline({
 	db,
 	env,
@@ -28,6 +41,7 @@ const pipeline = new Pipeline({
 	runnerFor: (t) => runners.get(t.id) ?? createRunner(t, env),
 	events,
 	notifier: Notifier.fromEnv(env),
+	apps,
 });
 
 const version =
@@ -52,6 +66,7 @@ const app = createApp({
 	webDir: join(import.meta.dir, "..", "dist", "web"),
 	version,
 	agents,
+	apps,
 });
 
 const server = Bun.serve({
@@ -61,6 +76,18 @@ const server = Bun.serve({
 	idleTimeout: 60,
 	fetch: (req, srv) => app.fetch(req, srv),
 });
+
+// The agent CLIs' endpoint for connected apps: loopback only, on its own port.
+const proxy = apps.enabled
+	? Bun.serve({
+			hostname: proxyHost,
+			port: env.APPS_PROXY_PORT,
+			idleTimeout: 120,
+			fetch: createProxy(apps).fetch,
+		})
+	: null;
+if (!apps.enabled)
+	log.info("connected apps off: set SECRETS_KEY to turn them on");
 
 pipeline.start();
 const sweep = () => {
@@ -80,6 +107,7 @@ log.info("springbud started", {
 	targets: targets.map((t) => `${t.id}:${t.kind}`),
 	openrouter: Boolean(env.OPENROUTER_API_KEY),
 	ntfy: Boolean(env.NTFY_URL),
+	apps: apps.enabled,
 });
 if (!env.OPENROUTER_API_KEY)
 	log.warn(
@@ -92,6 +120,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const) {
 		pipeline.stop();
 		agents.stopAll();
 		server.stop();
+		proxy?.stop();
 		db.close();
 		process.exit(0);
 	});

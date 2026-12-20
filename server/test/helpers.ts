@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AppGateway } from "../src/apps/gateway.ts";
 import {
 	type Env,
 	loadEnv,
@@ -16,6 +17,7 @@ import { NoteEvents } from "../src/notes/events.ts";
 import { Pipeline } from "../src/notes/pipeline.ts";
 import { Notifier } from "../src/notify/index.ts";
 import type {
+	ChatMessage,
 	ChatResult,
 	ModelClient,
 	ToolCall,
@@ -72,7 +74,10 @@ export class FakeModel implements ModelClient {
 		[];
 	transcript = "Lägg till smör på inköpslistan";
 	transcribeFails = false;
-	route: (user: string) => ChatResult = () => ({
+	route: (
+		user: string,
+		ctx: { messages: ChatMessage[]; tools: string[] },
+	) => ChatResult = () => ({
 		content: "It is noon.",
 		toolCalls: [],
 	});
@@ -89,7 +94,7 @@ export class FakeModel implements ModelClient {
 		}
 		if (system.startsWith("Summarise"))
 			return { content: "Summary.", toolCalls: [] };
-		return this.route(user);
+		return this.route(user, { messages: opts.messages, tools });
 	}
 
 	async transcribe(): Promise<string> {
@@ -102,9 +107,12 @@ export class FakeRunner implements TargetRunner {
 	output = "Added butter to the shopping list.";
 	fail: string | null = null;
 	sessionRef: string | null = "session-1";
+	/** Runs during the hand-off, e.g. to call the apps proxy like a CLI would. */
+	during: ((input: HandoffInput) => Promise<void>) | null = null;
 
 	async run(input: HandoffInput): Promise<HandoffOutput> {
 		this.inputs.push(input);
+		if (this.during) await this.during(input);
 		if (this.fail) throw new Error(this.fail);
 		return { output: this.output, sessionRef: this.sessionRef };
 	}
@@ -120,6 +128,7 @@ export type Harness = {
 	app: ReturnType<typeof createApp>;
 	clock: { now: number };
 	agents?: AgentConnections;
+	apps?: AppGateway;
 };
 
 export function harness(
@@ -127,6 +136,7 @@ export function harness(
 		targets?: TargetConfig[];
 		env?: Record<string, string>;
 		agents?: AgentConnections;
+		apps?: (h: { db: Database; clock: { now: number } }) => AppGateway;
 	} = {},
 ): Harness {
 	const env = testEnv(opts.env);
@@ -136,6 +146,7 @@ export function harness(
 	const events = new NoteEvents();
 	const clock = { now: Date.parse("2026-12-20T12:00:00Z") };
 	const targets = opts.targets ?? [WEBHOOK];
+	const apps = opts.apps?.({ db, clock });
 	const pipeline = new Pipeline({
 		db,
 		env,
@@ -144,6 +155,7 @@ export function harness(
 		runnerFor: () => runner,
 		events,
 		notifier: new Notifier([]),
+		apps,
 		now: () => clock.now,
 	});
 	const app = createApp({
@@ -155,6 +167,7 @@ export function harness(
 		webDir: join(env.DATA_DIR, "no-web"),
 		version: "test",
 		agents: opts.agents,
+		apps,
 		now: () => clock.now,
 	});
 	return {
@@ -167,6 +180,7 @@ export function harness(
 		app,
 		clock,
 		agents: opts.agents,
+		apps,
 	};
 }
 

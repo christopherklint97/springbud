@@ -157,6 +157,13 @@ const envSchema = z.object({
 	NTFY_INCLUDE_RESULT: bool(true),
 
 	PAIRING_CODE_TTL_MINUTES: z.coerce.number().int().min(1).max(60).default(10),
+
+	/** Key for app tokens at rest: 64 hex characters (or base64 of 32 bytes). Empty disables apps. */
+	SECRETS_KEY: z.string().default(""),
+	/** Loopback port of the MCP endpoint the agent CLIs use for connected apps. */
+	APPS_PROXY_PORT: z.coerce.number().int().min(1).max(65535).default(3311),
+	/** Allow http:// app URLs (local development and tests only). */
+	APPS_ALLOW_HTTP: bool(false),
 });
 
 export type Env = z.infer<typeof envSchema> & {

@@ -25,7 +25,31 @@ export type NoteRow = {
 	summary: string | null;
 	error: string | null;
 	finished_at: number | null;
+	/** JSON of a NoteAction: app tool calls waiting for (or run after) approval. */
+	action: string | null;
 };
+
+/** App tool calls that wait for the user's approval and run exactly as stored. */
+export type NoteAction = {
+	/** "router", or the target whose agent run asked for them. */
+	via: string;
+	calls: {
+		app: string;
+		tool: string;
+		args: Record<string, unknown>;
+		reason: string;
+	}[];
+};
+
+export function parseAction(raw: string | null): NoteAction | null {
+	if (!raw) return null;
+	try {
+		const a = JSON.parse(raw) as NoteAction;
+		return Array.isArray(a?.calls) && a.calls.length ? a : null;
+	} catch {
+		return null;
+	}
+}
 
 /** What the API returns: no file paths, no internal session references. */
 export type NoteView = {
@@ -44,6 +68,10 @@ export type NoteView = {
 	result: string | null;
 	error: string | null;
 	hasAudio: boolean;
+	/** App tool calls waiting for approval (exactly what runs when approved). */
+	actions:
+		| { app: string; tool: string; args: Record<string, unknown> }[]
+		| null;
 };
 
 export function toView(n: NoteRow): NoteView {
@@ -63,6 +91,12 @@ export function toView(n: NoteRow): NoteView {
 		result: n.result,
 		error: n.error,
 		hasAudio: n.audio_path !== null,
+		actions:
+			parseAction(n.action)?.calls.map((c) => ({
+				app: c.app,
+				tool: c.tool,
+				args: c.args,
+			})) ?? null,
 	};
 }
 
@@ -159,6 +193,7 @@ type Patch = Partial<
 		| "error"
 		| "finished_at"
 		| "audio_path"
+		| "action"
 	>
 >;
 

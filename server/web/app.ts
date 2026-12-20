@@ -1,3 +1,4 @@
+import { loadApps, oauthResult, renderApps } from "./apps.ts";
 import { loadAgents, renderAgents, type Ui } from "./connections.ts";
 import { type Lang, STRINGS, type Strings } from "./i18n.ts";
 import {
@@ -19,6 +20,9 @@ type Note = {
 	summary: string | null;
 	result: string | null;
 	error: string | null;
+	actions:
+		| { app: string; tool: string; args: Record<string, unknown> }[]
+		| null;
 };
 type Target = { id: string; kind: string; description: string; mode: string };
 
@@ -37,6 +41,7 @@ const state = {
 	lastSync: 0,
 	connected: false,
 	isAdmin: false,
+	openConnections: false,
 };
 let t: Strings = STRINGS[state.lang];
 const recorder = new VoiceRecorder();
@@ -274,6 +279,22 @@ function noteDetail(n: Note): HTMLElement {
 	for (const [k, v] of rows) if (v) dl.append(h("dt", {}, k), h("dd", {}, v));
 	const box = h("div", { class: "detail" }, dl);
 	if (n.status === "needs_approval") {
+		if (n.actions?.length)
+			box.append(
+				h("p", {}, t.approveRuns),
+				h(
+					"ul",
+					{ class: "actions-list" },
+					...n.actions.map((a) =>
+						h(
+							"li",
+							{},
+							h("strong", {}, `${a.app} · ${a.tool}`),
+							h("pre", {}, JSON.stringify(a.args, null, 2)),
+						),
+					),
+				),
+			);
 		box.append(
 			h("p", { class: "warn" }, n.approvalReason ?? t.needsApprovalHelp),
 			h(
@@ -581,12 +602,18 @@ function mainView(): HTMLElement {
 				{
 					class: "settings",
 					id: "connections",
+					open: state.openConnections,
 					ontoggle: (e) => {
-						if ((e.target as HTMLDetailsElement).open) void loadAgents(ui);
+						state.openConnections = (e.target as HTMLDetailsElement).open;
+						if (state.openConnections) {
+							void loadAgents(ui);
+							void loadApps(ui);
+						}
 					},
 				},
 				h("summary", {}, t.connections),
 				h("div", { id: "agents" }),
+				h("div", { id: "apps" }),
 			),
 		h(
 			"details",
@@ -630,7 +657,10 @@ function render(): void {
 	renderSettings();
 	renderHistory();
 	renderCurrent();
-	if (state.isAdmin) renderAgents(ui);
+	if (state.isAdmin) {
+		renderAgents(ui);
+		renderApps(ui);
+	}
 }
 
 async function boot(): Promise<void> {
@@ -656,6 +686,13 @@ async function start(): Promise<void> {
 		if (Boolean(me.isAdmin) !== state.isAdmin) {
 			state.isAdmin = Boolean(me.isAdmin);
 			render();
+		}
+		// Back from an app's sign-in page: show the result and the connections screen.
+		if (state.isAdmin && oauthResult(ui)) {
+			state.openConnections = true;
+			render();
+			void loadAgents(ui);
+			void loadApps(ui);
 		}
 		state.targets = (await api<{ targets: Target[] }>("/v1/targets")).targets;
 		renderSettings();
