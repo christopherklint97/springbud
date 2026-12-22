@@ -109,6 +109,7 @@ describe("OpenRouter requests", () => {
 			await client.chat({
 				model: "m",
 				messages: [{ role: "user", content: "x" }],
+				effort: "high",
 				tools: [
 					{
 						type: "function",
@@ -121,6 +122,7 @@ describe("OpenRouter requests", () => {
 		}
 		expect(sent).not.toHaveProperty("temperature");
 		expect(sent).not.toHaveProperty("parallel_tool_calls");
+		expect(sent.reasoning).toEqual({ effort: "high", exclude: true });
 		expect(sent.provider).toEqual({
 			require_parameters: true,
 			data_collection: "deny",

@@ -245,7 +245,8 @@ export async function route(
 			messages,
 			tools,
 			toolChoice: last && steps.length ? "none" : "auto",
-			maxTokens: 600,
+			effort: "high",
+			maxTokens: 6000,
 			timeoutMs: 45_000,
 		});
 		const call = res.toolCalls[0];
@@ -404,7 +405,8 @@ export async function summarize(
 					content: `${wrapNote(transcript, null)}\n<agent_output>\n${output.slice(0, 8000).replace(/<\/?\s*agent_output[^>]*>/gi, "")}\n</agent_output>`,
 				},
 			],
-			maxTokens: 120,
+			effort: "high",
+			maxTokens: 3000,
 			timeoutMs: 30_000,
 		});
 		const text = (res.content ?? "").replace(/\s+/g, " ").trim();

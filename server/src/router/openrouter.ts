@@ -46,7 +46,10 @@ export interface ModelClient {
 		messages: ChatMessage[];
 		tools?: ToolDef[];
 		toolChoice?: "auto" | "required" | "none";
+		/** Output cap, reasoning included. */
 		maxTokens?: number;
+		/** Reasoning effort; unset = the model's default. */
+		effort?: "low" | "medium" | "high";
 		timeoutMs?: number;
 	}): Promise<ChatResult>;
 	transcribe(opts: {
@@ -88,6 +91,8 @@ export class OpenRouterClient implements ModelClient {
 			},
 			usage: { include: true },
 		};
+		// Reasoning is billed as output but kept out of the response: nothing here reads it.
+		if (opts.effort) body.reasoning = { effort: opts.effort, exclude: true };
 		if (opts.tools?.length) {
 			body.tools = opts.tools;
 			body.tool_choice = opts.toolChoice ?? "auto";
